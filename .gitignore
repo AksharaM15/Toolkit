@@ -1,0 +1,25 @@
+# Build artifacts
+collector-c/build/
+collector-c/bin/
+collector-c/bench/bench_syscalls
+collector-c/bench/bench_syscalls_static
+*.o
+*.a
+*.out
+
+# Python / analyzer artifacts
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+
+# Forensic case outputs & temporary test files
+cases/
+*.tar
+*.tar.gz
+*.sig
+*.db
+*.sqlite3
+.DS_Store
