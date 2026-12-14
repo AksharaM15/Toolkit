@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://toolkit.local/schemas/host_info.schema.json",
+  "title": "Host Environment & Guardrail Capabilities",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "hostname",
+    "boot_id",
+    "kernel_release",
+    "arch",
+    "collected_at_utc",
+    "proc_hidepid",
+    "kernel_tainted",
+    "sandbox_capabilities",
+    "memory_imaging_performed"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "hostname": { "type": "string" },
+    "boot_id": { "type": "string" },
+    "kernel_release": { "type": "string" },
+    "arch": { "type": "string" },
+    "collected_at_utc": { "type": "string", "format": "date-time" },
+    "clock_ntp_synced": { "type": ["boolean", "null"] },
+    "proc_hidepid": { "type": "string" },
+    "kernel_tainted": { "type": "integer", "minimum": 0 },
+    "memory_imaging_performed": { "type": "boolean" },
+    "sandbox_capabilities": {
+      "type": "object",
+      "required": ["no_new_privs", "seccomp_enforced", "landlock_enforced", "landlock_abi"],
+      "properties": {
+        "no_new_privs": { "type": "boolean" },
+        "seccomp_enforced": { "type": "boolean" },
+        "landlock_enforced": { "type": "boolean" },
+        "landlock_abi": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

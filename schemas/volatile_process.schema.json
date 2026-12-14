@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://toolkit.local/schemas/volatile_process.schema.json",
+  "title": "Volatile Process Observation",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "pid",
+    "ppid",
+    "start_time_ticks",
+    "uid",
+    "euid",
+    "comm",
+    "cmdline",
+    "namespaces",
+    "flags",
+    "consistency"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "pid": { "type": "integer", "minimum": 1 },
+    "ppid": { "type": "integer", "minimum": 0 },
+    "start_time_ticks": { "type": "integer", "minimum": 0 },
+    "uid": { "type": "integer", "minimum": 0 },
+    "euid": { "type": "integer", "minimum": 0 },
+    "comm": { "type": "string" },
+    "cmdline": { "type": "string" },
+    "exe_path": { "type": ["string", "null"] },
+    "exe_inode": { "type": ["integer", "null"] },
+    "exe_sha256": { "type": ["string", "null"] },
+    "recovered_artifact_path": { "type": ["string", "null"] },
+    "namespaces": {
+      "type": "object",
+      "required": ["mnt", "pid", "net"],
+      "properties": {
+        "mnt": { "type": "integer" },
+        "pid": { "type": "integer" },
+        "net": { "type": "integer" }
+      }
+    },
+    "flags": {
+      "type": "object",
+      "required": ["exe_deleted", "exe_memfd", "exec_from_tmp_or_shm", "anon_rwx_count"],
+      "properties": {
+        "exe_deleted": { "type": "boolean" },
+        "exe_memfd": { "type": "boolean" },
+        "exec_from_tmp_or_shm": { "type": "boolean" },
+        "anon_rwx_count": { "type": "integer", "minimum": 0 },
+        "collector_self": { "type": "boolean" }
+      }
+    },
+    "consistency": {
+      "type": "string",
+      "enum": ["CONSISTENT", "PARTIAL", "RACED", "UNVERIFIED"]
+    }
+  }
+}
