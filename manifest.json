@@ -1,0 +1,48 @@
+{
+  "schema_version": "1.0.0",
+  "case_id": "case-001",
+  "bundle_id": "bnd_20261214T060900Z_host01",
+  "collected_at_utc": "2026-12-14T06:09:00Z",
+  "host": {
+    "hostname": "lab-ubuntu-01",
+    "boot_id": "3f8a9c2e1b4d4a7c9e0f1a2b3c4d5e6f",
+    "kernel_release": "6.8.0-45-generic",
+    "os_id": "ubuntu",
+    "os_version": "24.04",
+    "arch": "x86_64"
+  },
+  "collector": {
+    "name": "toolkit-collect",
+    "version": "0.1.0",
+    "sha256": "<hex_sha256_of_collector_binary>",
+    "transport": "ssh_memfd_stdout",
+    "sandbox": {
+      "no_new_privs": true,
+      "seccomp_enforced": true,
+      "landlock_enforced": true,
+      "impact_level": "MINIMIZED_IMPACT"
+    }
+  },
+  "provenance": {
+    "examiner": "A. Sharma",
+    "legal_authority": "IR-2026-042",
+    "tlp": "AMBER"
+  },
+  "artifacts": [
+    {
+      "artifact_id": "art_001",
+      "path": "persistence/cron_all.jsonl",
+      "category": "persistence",
+      "size_bytes": 4820,
+      "sha256": "<hex_sha256>",
+      "sha512": "<hex_sha512>",
+      "consistency": "CONSISTENT",
+      "impact_level": "MINIMIZED_IMPACT"
+    }
+  ],
+  "signature": {
+    "algorithm": "Ed25519",
+    "key_id": "<fingerprint_or_key_id>",
+    "sig_file": "manifest.sig"
+  }
+}
