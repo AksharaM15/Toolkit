@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://toolkit.local/schemas/impact_ledger.schema.json",
+  "title": "Forensic Impact Ledger Entry",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "seq",
+    "timestamp_utc",
+    "collector_module",
+    "target",
+    "syscalls_used",
+    "atime_preserved",
+    "impact_level",
+    "collector_activity"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "seq": { "type": "integer", "minimum": 1 },
+    "timestamp_utc": { "type": "string", "format": "date-time" },
+    "collector_module": { "type": "string" },
+    "target": { "type": "string" },
+    "syscalls_used": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "atime_preserved": { "type": "boolean" },
+    "fadvise_dontneed": { "type": "boolean" },
+    "impact_level": {
+      "type": "string",
+      "enum": ["MINIMIZED_IMPACT", "DOCUMENTED_IMPACT", "UNSUPPORTED"]
+    },
+    "fallback_reason": { "type": ["string", "null"] },
+    "collector_activity": {
+      "type": "object",
+      "required": ["tag", "collector_pid"],
+      "properties": {
+        "tag": {
+          "type": "string",
+          "enum": ["COLLECTOR_ACTIVITY", "NONE"]
+        },
+        "collector_pid": { "type": "integer", "minimum": 1 },
+        "ppid": { "type": ["integer", "null"] },
+        "tty": { "type": ["string", "null"] },
+        "ssh_connection": { "type": ["string", "null"] }
+      }
+    }
+  }
+}

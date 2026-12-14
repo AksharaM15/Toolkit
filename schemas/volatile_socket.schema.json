@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://toolkit.local/schemas/volatile_socket.schema.json",
+  "title": "Volatile Network Socket Observation",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "source_view",
+    "protocol",
+    "local_addr",
+    "local_port",
+    "remote_addr",
+    "remote_port",
+    "state",
+    "inode",
+    "consistency"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "source_view": {
+      "type": "string",
+      "enum": ["proc_net", "netlink_sock_diag"]
+    },
+    "protocol": {
+      "type": "string",
+      "enum": ["tcp", "tcp6", "udp", "udp6", "raw", "raw6", "unix"]
+    },
+    "local_addr": { "type": "string" },
+    "local_port": { "type": "integer", "minimum": 0, "maximum": 65535 },
+    "remote_addr": { "type": "string" },
+    "remote_port": { "type": "integer", "minimum": 0, "maximum": 65535 },
+    "state": { "type": "string" },
+    "uid": { "type": ["integer", "null"] },
+    "inode": { "type": "integer", "minimum": 0 },
+    "pid": { "type": ["integer", "null"] },
+    "start_time_ticks": { "type": ["integer", "null"] },
+    "collector_self": { "type": "boolean" },
+    "consistency": {
+      "type": "string",
+      "enum": ["CONSISTENT", "PARTIAL", "RACED", "UNVERIFIED"]
+    }
+  }
+}

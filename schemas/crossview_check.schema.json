@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://toolkit.local/schemas/crossview_check.schema.json",
+  "title": "Cross-View Hidden Artifact Check",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "domain",
+    "view_a_name",
+    "view_b_name",
+    "view_a_count",
+    "view_b_count",
+    "status",
+    "consistency",
+    "discrepancies"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "domain": {
+      "type": "string",
+      "enum": [
+        "processes",
+        "network_sockets",
+        "kernel_modules",
+        "filesystem_entries",
+        "ebpf_programs"
+      ]
+    },
+    "view_a_name": { "type": "string" },
+    "view_b_name": { "type": "string" },
+    "view_a_count": { "type": "integer", "minimum": 0 },
+    "view_b_count": { "type": "integer", "minimum": 0 },
+    "status": {
+      "type": "string",
+      "enum": ["CONSISTENT", "OBSERVATION_TAMPERED", "UNAVAILABLE"]
+    },
+    "consistency": {
+      "type": "string",
+      "enum": ["CONSISTENT", "PARTIAL", "RACED", "UNVERIFIED"]
+    },
+    "unavailable_reason": { "type": ["string", "null"] },
+    "discrepancies": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["identifier", "present_in", "missing_from"],
+        "properties": {
+          "identifier": { "type": "string" },
+          "present_in": { "type": "string" },
+          "missing_from": { "type": "string" },
+          "detail": { "type": "string" }
+        }
+      }
+    }
+  }
+}
