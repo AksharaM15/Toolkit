@@ -1,0 +1,42 @@
+{
+  "host": {"sysname": "Linux", "release": "7.3.6-17-omarchy", "machine": "x86_64"},
+  "statx": {
+    "supported": true,
+    "iterations": 100000,
+    "statx_ns_per_call": 1093.54,
+    "fstatat_ns_per_call": 1118.54,
+    "btime_supported_root": true,
+    "btime_supported_proc": false,
+    "root_st_dev": "0:34"
+  },
+  "seccomp_bpf": {
+    "supported": true,
+    "iterations": 100000,
+    "install_us": 89.80,
+    "baseline_syscall_ns": 241.17,
+    "filtered_syscall_ns": 248.11,
+    "overhead_ns": 6.94,
+    "blocked_open_write_eperm": true,
+    "blocked_unlink_eperm": true
+  },
+  "landlock": {
+    "supported": true,
+    "abi_version": 11,
+    "create_us": 9.26,
+    "add_rule_us": 5.71,
+    "restrict_us": 9.36,
+    "read_allowed": true,
+    "write_blocked_eacces": true
+  },
+  "proc_and_noatime": {
+    "euid": 1000,
+    "proc_mount_opts": "rw,nosuid,nodev,noexec,relatime",
+    "hidepid_mode": "0_or_unset",
+    "readdir_pids": 477,
+    "statx_pids_checked_1_2048": 2048,
+    "statx_pids_visible_1_2048": 350,
+    "noatime_own_file_ok": true,
+    "noatime_etc_passwd_ok": false,
+    "noatime_etc_passwd_errno": 1
+  }
+}
