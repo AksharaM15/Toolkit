@@ -4,7 +4,7 @@ A read-only, kernel-sandboxed Linux incident response acquisition binary (`toolk
 
 Built for first responders who need volatile memory state, network sockets, persistence mechanisms, package integrity verification, and authentication logs from a suspected compromised Linux server—**without mutating target storage or trusting userland tools that an attacker may have hooked**.
 
-> **Project Status:** **Day 1 (Research & Schema Freeze)** — Canonical `manifest.json` + `custody.jsonl` contracts, collector JSON schemas, deterministic `.tar` layout, kernel compatibility/fallback matrix, and the static C syscall benchmark/probe (`statx`, `seccomp-bpf`, `Landlock`, `hidepid`, `O_NOATIME`) are in place. Full collector, transport, and Python CLI/TUI modules roll out across Days 2–5.
+> **Project Status:** **Member 1 Static Collector & Cross-View Guardrails Complete (Days 1–5) + Member 2 Packaging/SSH Transport (`evidence/`, `transport/`) Ready** — `toolkit-collect-static` (kernel sandbox, `st_dev` guard, Impact Ledger, deleted/memfd exe recovery, all 5 cross-view checks, deterministic `ustar` `.tar` streaming) and `ptrace` / `LD_PRELOAD` / `signing.py` E2E tests are built and verified. Member 2 persistence/log/package collectors & timeline and Member 3 detection/TUI/blind VM lab are next.
 
 ---
 
@@ -73,18 +73,30 @@ Use when SSH is down, firewalled, or responding via physical/KVM/hypervisor cons
 
 ## 4. How to Use It
 
-### Available Now (Day 1: Static Syscall Benchmark & Kernel Compatibility Probe)
+### Available Now (Static C Collector, Benchmarks & Validation Suite)
 
-Verify `statx`, `seccomp-bpf`, `Landlock` ABI support, `/proc` `hidepid` mount mode, and `O_NOATIME` fallback behavior on any test kernel or Ubuntu LTS VM:
+Build and run the static C collector (`toolkit-collect-static`), run the Day 1 syscall benchmarks, and execute the Member 1 + `evidence/signing.py` validation suite:
 
 ```bash
+# Build static collector + syscall benchmark + ptrace/LD_PRELOAD test helpers
 cd collector-c
-make bench bench-static
-./bench/bench_syscalls_static
+make all static bench-static test-helpers
+
+# Dry-run kernel capability & sandbox check
+./bin/toolkit-collect-static --dry-run
+
+# Stream deterministic .tar to stdout + write manifest.json sidecar (use sudo on target for full /proc/<pid>/exe access)
+./bin/toolkit-collect-static --profile standard --stdout --manifest-out /tmp/manifest.json > /tmp/case.tar
+
+# Run Day 1 syscall benchmark probe
 ./bench/bench_syscalls_static --json
+
+# Run ptrace zero-write audit + deleted-exe/Ed25519/LD_PRELOAD/churn test suite
+cd ..
+python3 -m unittest tests/test_member1_e2e.py -v
 ```
 
-See [docs/kernel-compat-and-fallbacks.md](docs/kernel-compat-and-fallbacks.md) for measured baseline numbers and [docs/benchmarks/day1-syscall-bench.json](docs/benchmarks/day1-syscall-bench.json) for raw Day 1 benchmark output.
+See [docs/kernel-compat-and-fallbacks.md](docs/kernel-compat-and-fallbacks.md) for measured baseline numbers and fallback rules.
 
 ### Target Workflow (Planned Across Days 2–5)
 
@@ -135,15 +147,22 @@ Every bundle follows the canonical layout locked in [docs/evidence-format.md](do
 Toolkit/
 ├── manifest.json                         # Frozen canonical bundle manifest contract (v1.0.0)
 ├── custody.jsonl                         # Hash-linked chain-of-custody log format
+├── evidence/                             # Member 2: manifest builder, deterministic tar, Ed25519 sign/verify
+├── transport/                            # Member 2: hardened SSH stdout streaming
 ├── schemas/                              # Locked JSON Schemas (Draft 2020-12)
 │   ├── host_info.schema.json
 │   ├── impact_ledger.schema.json
 │   ├── volatile_process.schema.json
 │   ├── volatile_socket.schema.json
 │   └── crossview_check.schema.json
-├── collector-c/                          # Static C collector & Day 1 syscall benchmarks
+├── collector-c/                          # Member 1: Static C target collector, benchmarks & ptrace/preload probes
 │   ├── Makefile
-│   └── bench/bench_syscalls.c
+│   ├── include/toolkit.h
+│   ├── src/{main,sha256,safe_io,sandbox,impact_ledger,collect_volatile,crossview,tar_stream}.c
+│   ├── bench/bench_syscalls.c
+│   └── tests/{ptrace_write_audit,fake_l3_preload,deleted_probe}.c
+├── tests/
+│   └── test_member1_e2e.py               # Member 1 + signing.py E2E & adversarial test suite
 ├── docs/
 │   ├── evidence-format.md                # Locked archive layout & shared enums
 │   ├── kernel-compat-and-fallbacks.md    # Ubuntu LTS / kernel matrix & fallback rules
@@ -151,7 +170,7 @@ Toolkit/
 └── README.md
 ```
 
-*(Upcoming directories across Days 2–5: `collector-c/src/`, `analyzer/`, `lab/`, `tests/`, `install.sh`.)*
+*(Upcoming directories: `analyzer/`, `lab/`, `install.sh`, plus Member 2 persistence/log/package collectors.)*
 
 ---
 

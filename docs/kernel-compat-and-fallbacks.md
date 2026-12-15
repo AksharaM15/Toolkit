@@ -98,3 +98,12 @@ When `/proc` is mounted with `hidepid=1`, `hidepid=2` (or `hidepid=invisible` on
 
 1. **Pre-4.11 Kernel (`ENOSYS`):** Fall back to `fstatat(dirfd, name, &st, AT_SYMLINK_NOFOLLOW)` and record `btime_ns: null`, `btime_supported: false`.
 2. **Filesystem Lacks Birth Time (`(stx.stx_mask & STATX_BTIME) == 0`):** Expected on `/proc`, `/sys`, `tmpfs`, and older ext3/NFS mounts. Emit `btime_ns: null` so downstream timestomping detectors (`mtime < btime`) skip the `btime` rule cleanly instead of comparing against `0`.
+
+### 3.5 Landlock + `yama.ptrace_scope` Non-Root `/proc/<pid>/{exe,maps,ns}` Rule
+
+1. **Observed Kernel Behavior:** On Linux kernels with `kernel.yama.ptrace_scope >= 1` (Ubuntu LTS default) or active **Landlock LSM** (`security/landlock/ptrace.c`), a Landlock-confined non-root process (`euid != 0`, lacking `CAP_SYS_PTRACE`) is denied `PTRACE_MODE_READ` on sibling/parent processes' `/proc/<pid>/exe`, `/proc/<pid>/maps`, and `/proc/<pid>/ns/*`.
+2. **Default Behavior (Privileged DFIR):** Run `toolkit-collect-static` with `sudo` / `CAP_SYS_PTRACE` so `PR_SET_NO_NEW_PRIVS` + `Landlock` + `seccomp-bpf` **and** full `/proc/<pid>/exe` recovery work simultaneously (`impact_level: "MINIMIZED_IMPACT"`).
+3. **Unprivileged Fallback (`euid != 0`):**
+   - By default, `toolkit-collect-static` keeps Landlock active and honestly flags `volatile/processes.jsonl` as `PARTIAL` / `DOCUMENTED_IMPACT` (`landlock_non_root_ptrace_scope_limits_proc_exe` or `yama_ptrace_scope_non_root`) in `ledger/impact_ledger.jsonl`.
+   - For unprivileged test/triage environments where `/proc/<pid>/exe` recovery is needed without `sudo`, pass `--seccomp-only` (retains `PR_SET_NO_NEW_PRIVS`, `seccomp-bpf` write/exec/socket blocking, and `st_dev` guard, while logging `landlock_enforced: false`, `fallback_reason: "seccomp_only_non_root_proc_read"`, `DOCUMENTED_IMPACT`).
+
