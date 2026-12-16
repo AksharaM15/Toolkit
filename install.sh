@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Analyst workstation setup script ONLY.
+# Analyst workstation installer ONLY.
 # NEVER run install.sh on a suspected compromised Linux target host.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BIN_DIR="${TOOLKIT_BIN_DIR:-$HOME/.local/bin}"
 
 echo "=== Linux Host Forensics Toolkit (Workstation Setup) ==="
 echo "[!] Reminder: Install ONLY on your clean analyst workstation, never on a suspect server."
@@ -14,8 +15,9 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 
 if ! python3 -c "import cryptography" >/dev/null 2>&1; then
-  echo "[*] Installing Python dependencies from pyproject.toml..."
-  python3 -m pip install --user -e "$SCRIPT_DIR"
+  echo "[*] Installing Python dependencies..."
+  python3 -m pip install --user -e "$SCRIPT_DIR" || \
+    python3 -m pip install --user --break-system-packages -e "$SCRIPT_DIR"
 fi
 
 if command -v gcc >/dev/null 2>&1; then
@@ -25,6 +27,22 @@ else
   echo "[!] gcc not found; skipping C collector build." >&2
 fi
 
-echo "[*] Running workstation health check (python3 cli.py doctor)..."
-python3 "$SCRIPT_DIR/cli.py" doctor
-echo "[+] Workstation ready."
+mkdir -p "$BIN_DIR"
+cat > "$BIN_DIR/toolkit" <<EOF
+#!/usr/bin/env bash
+exec python3 "$SCRIPT_DIR/cli.py" "\$@"
+EOF
+chmod +x "$BIN_DIR/toolkit"
+chmod +x "$SCRIPT_DIR/cli.py"
+
+echo "[+] Installed CLI launcher: $BIN_DIR/toolkit"
+case ":$PATH:" in
+  *":$BIN_DIR:"*) ;;
+  *)
+    echo "[!] Add $BIN_DIR to your PATH (e.g. export PATH=\"$BIN_DIR:\$PATH\")"
+    ;;
+esac
+
+echo "[*] Running workstation health check (toolkit doctor)..."
+"$BIN_DIR/toolkit" doctor
+echo "[+] Workstation ready. Try: toolkit --help"

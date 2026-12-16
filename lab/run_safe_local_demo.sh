@@ -1,25 +1,37 @@
 #!/usr/bin/env bash
 # Safe, zero-host-mutation end-to-end live demo across Member 1, Member 2 & Member 3.
-# Runs completely in a temporary directory without root privileges or OS edits.
+# Runs completely in a temporary/demo directory without root privileges or OS edits.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 KEEP_CASE=0
+CUSTOM_OUT=""
 
-for arg in "$@"; do
-  case "$arg" in
-    --keep) KEEP_CASE=1 ;;
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --keep) KEEP_CASE=1; shift ;;
+    --output)
+      if [[ $# -lt 2 ]]; then echo "Missing value for --output" >&2; exit 2; fi
+      CUSTOM_OUT="$2"; KEEP_CASE=1; shift 2 ;;
     -h|--help)
-      echo "Usage: $0 [--keep]"
-      echo "  --keep   Keep the generated demo case directory in /tmp for interactive TUI inspection"
+      echo "Usage: $0 [--keep] [--output <dir>]"
+      echo "  --keep          Keep the generated demo case at /tmp/toolkit-demo for TUI/report inspection"
+      echo "  --output <dir>  Store kept demo case in a custom directory"
       exit 0
       ;;
-    *) echo "Unknown arg: $arg" >&2; exit 2 ;;
+    *) echo "Unknown arg: $1" >&2; exit 2 ;;
   esac
 done
 
-DEMO_DIR="$(mktemp -d /tmp/toolkit_demo_XXXXXX)"
+if [[ "$KEEP_CASE" -eq 1 ]]; then
+  DEMO_DIR="${CUSTOM_OUT:-/tmp/toolkit-demo}"
+  rm -rf "$DEMO_DIR"
+  mkdir -p "$DEMO_DIR"
+else
+  DEMO_DIR="$(mktemp -d /tmp/toolkit_demo_XXXXXX)"
+fi
+
 DEL_BIN="/tmp/tk_demo_deleted_$$"
 DEL_PID=""
 PRELOAD_PID=""
@@ -65,7 +77,7 @@ for _ in $(seq 1 50); do
   if grep -q "READY" "$DEMO_DIR/del.ready" 2>/dev/null; then break; fi
   sleep 0.05
 done
-rm -f "$DEL_BIN"
+rm -f "$DEL_BIN" "$DEMO_DIR/del.ready"
 
 sleep 60 &
 PRELOAD_PID=$!
@@ -77,7 +89,7 @@ if ! HIDE_PID="$PRELOAD_PID" LD_PRELOAD="$PRELOAD_SO" ls /proc | grep -qx "$PREL
 fi
 
 echo "[5/6] Collecting live evidence (.tar + manifest.json) while LD_PRELOAD is active..."
-COLLECT_ARGS=(--profile standard --stdout --manifest-out "$DEMO_DIR/manifest.json")
+COLLECT_ARGS=(--profile standard --stdout --manifest-out "$DEMO_DIR/collector_manifest.json")
 if [[ "$(id -u)" -ne 0 ]]; then
   COLLECT_ARGS+=(--seccomp-only)
 fi
@@ -85,9 +97,8 @@ fi
 HIDE_PID="$PRELOAD_PID" LD_PRELOAD="$PRELOAD_SO" \
   "$COLLECTOR" "${COLLECT_ARGS[@]}" > "$DEMO_DIR/bundle.tar"
 
-echo "[6/6] Signing bundle (Ed25519), verifying SHA-256 hashes, & running Member 3 offline triage..."
+echo "[6/6] Signing bundle (Ed25519), verifying SHA-256 hashes, & running offline triage..."
 python3 - "$REPO_ROOT" "$DEMO_DIR" "$DEL_PID" "$PRELOAD_PID" <<'PY'
-import importlib.util
 import json
 import sys
 import tarfile
@@ -100,49 +111,39 @@ preload_pid = int(sys.argv[4])
 
 sys.path.insert(0, str(repo))
 
-# Load evidence submodules safely without failing if evidence/__init__.py has stale exports
-def load_mod(name: str, path: Path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    mod = importlib.util.module_from_spec(spec)
-    assert spec and spec.loader
-    spec.loader.exec_module(mod)
-    return mod
+from evidence.custody import append_custody_event_jsonl  # noqa: E402
+from evidence.signing import generate_ed25519_keypair, sign_manifest, verify_tar_against_manifest  # noqa: E402
+from evidence.tar_builder import build_deterministic_tar  # noqa: E402
 
-manifest_mod = load_mod("evidence.manifest", repo / "evidence" / "manifest.py")
-# Inject evidence.manifest into sys.modules for signing.py's relative import
-sys.modules["evidence"] = type(sys)("evidence")
-sys.modules["evidence"].__path__ = [str(repo / "evidence")]
-sys.modules["evidence.manifest"] = manifest_mod
-
-signing_mod = load_mod("evidence.signing", repo / "evidence" / "signing.py")
-custody_mod = load_mod("evidence.custody", repo / "evidence" / "custody.py")
-
-manifest_path = demo / "manifest.json"
-tar_path = demo / "bundle.tar"
+manifest_path = demo / "collector_manifest.json"
+raw_tar = demo / "bundle.tar"
 manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 
-priv = demo / "analyst_ed25519.priv.pem"
-pub = demo / "analyst_ed25519.pub.pem"
+keys_dir = demo / "keys"
+priv = keys_dir / "ed25519_priv.pem"
+pub = keys_dir / "ed25519_pub.pem"
 sig_path = demo / "manifest.sig"
-signing_mod.generate_ed25519_keypair(priv, pub)
-sig_bytes = signing_mod.sign_manifest(manifest, priv, sig_path)
-verify = signing_mod.verify_tar_against_manifest(tar_path, manifest, sig_bytes, pub)
+generate_ed25519_keypair(priv, pub)
+sig_bytes = sign_manifest(manifest, priv, sig_path)
+verify = verify_tar_against_manifest(raw_tar, manifest, sig_bytes, pub)
 print(f"  -> Ed25519 + SHA-256 verify: signature_valid={verify['signature_valid']}, all_hashes_match={verify['all_hashes_match']}")
 assert verify["signature_valid"] and verify["all_hashes_match"]
 
-case_dir = demo / "case_unpacked"
-case_dir.mkdir()
-with tarfile.open(tar_path, "r:*") as tf:
-    tf.extractall(case_dir, filter="data")
+artifacts_dir = demo / "artifacts"
+artifacts_dir.mkdir()
+with tarfile.open(raw_tar, "r:*") as tf:
+    tf.extractall(artifacts_dir, filter="data")
 
-(case_dir / "manifest.json").write_bytes(manifest_path.read_bytes())
-(case_dir / "manifest.sig").write_bytes(sig_bytes)
+(demo / "manifest.json").write_bytes(manifest_path.read_bytes())
+(artifacts_dir / "manifest.json").write_bytes(manifest_path.read_bytes())
+(artifacts_dir / "manifest.sig").write_bytes(sig_bytes)
 
-custody_file = case_dir / "custody.jsonl"
-custody_mod.append_custody_event_jsonl(custody_file, "toolkit-collect", "COLLECTION_COMPLETED", target_host="localhost", details={"artifacts": len(manifest["artifacts"])})
-custody_mod.append_custody_event_jsonl(custody_file, "toolkit-demo", "ARCHIVE_VERIFIED", workstation_host="localhost", details={"ed25519_valid": True})
+custody_file = demo / "custody.jsonl"
+append_custody_event_jsonl(custody_file, "toolkit-collect", "COLLECTION_COMPLETED", target_host="localhost", details={"artifacts": len(manifest["artifacts"])})
+append_custody_event_jsonl(custody_file, "toolkit-demo", "ARCHIVE_VERIFIED", workstation_host="localhost", details={"ed25519_valid": True})
+(artifacts_dir / "custody.jsonl").write_bytes(custody_file.read_bytes())
 
-procs = [json.loads(line) for line in (case_dir / "volatile" / "processes.jsonl").read_text().splitlines()]
+procs = [json.loads(line) for line in (artifacts_dir / "volatile" / "processes.jsonl").read_text().splitlines()]
 pids = {p["pid"]: p for p in procs}
 assert preload_pid in pids, "LD_PRELOAD hidden PID missing from collector output"
 assert del_pid in pids and pids[del_pid]["flags"]["exe_deleted"], "Deleted probe not flagged"
@@ -150,12 +151,15 @@ print(f"  -> Confirmed: collector bypassed LD_PRELOAD (captured PID {preload_pid
 PY
 
 echo ""
-echo "=== Live Member 3 Offline Triage Output ==="
-python3 -m detection.cli triage "$DEMO_DIR/case_unpacked" --public-key "$DEMO_DIR/analyst_ed25519.pub.pem"
+echo "=== Live Offline Triage Output ==="
+python3 "$REPO_ROOT/cli.py" triage "$DEMO_DIR"
 
 if [[ "$KEEP_CASE" -eq 1 ]]; then
   echo ""
-  echo "[*] Demo artifacts kept at: $DEMO_DIR/case_unpacked"
-  echo "    Launch interactive TUI with:"
-  echo "    python3 -m tui.app $DEMO_DIR/case_unpacked --public-key $DEMO_DIR/analyst_ed25519.pub.pem"
+  echo "[*] Demo case saved at: $DEMO_DIR"
+  echo "    Run any command directly against it:"
+  echo "      toolkit verify $DEMO_DIR"
+  echo "      toolkit tui $DEMO_DIR"
+  echo "      toolkit report $DEMO_DIR --format html --redact-secrets --output /tmp/demo_report.html"
+  echo "      toolkit certificate $DEMO_DIR"
 fi
