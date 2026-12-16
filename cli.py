@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+from pathlib import PurePosixPath
 from pathlib import Path
 from typing import Any
 
@@ -135,6 +136,75 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def _extract_tar_safely(tf: tarfile.TarFile, destination: Path) -> None:
+    """Extract regular files without relying on Python 3.12's tar filter API."""
+    max_members = 20_000
+    max_file_bytes = 32 * 1024 * 1024
+    max_total_bytes = 256 * 1024 * 1024
+    destination.mkdir(parents=True, exist_ok=True)
+    root = destination.resolve()
+    seen: set[str] = set()
+    total_bytes = 0
+
+    for index, member in enumerate(tf, start=1):
+        if index > max_members:
+            raise ValueError(f"Archive exceeds member limit ({max_members})")
+        name = member.name
+        path = PurePosixPath(name)
+        if (
+            not name
+            or "\\" in name
+            or path.is_absolute()
+            or (len(path.parts) > 0 and path.parts[0].endswith(":"))
+            or any(part == ".." for part in path.parts)
+        ):
+            raise ValueError(f"Unsafe archive member path: {name!r}")
+        parts = tuple(part for part in path.parts if part not in ("", "."))
+        if not parts:
+            raise ValueError(f"Invalid archive member path: {name!r}")
+        normalized = "/".join(parts)
+        if normalized in seen:
+            raise ValueError(f"Duplicate archive member path: {normalized!r}")
+        seen.add(normalized)
+
+        if member.isdir():
+            continue
+        if not member.isfile():
+            raise ValueError(f"Unsupported archive member type: {name!r}")
+        if member.size < 0 or member.size > max_file_bytes:
+            raise ValueError(f"Archive member exceeds size limit: {name!r}")
+        total_bytes += member.size
+        if total_bytes > max_total_bytes:
+            raise ValueError(f"Archive exceeds total size limit ({max_total_bytes})")
+
+        parent = root
+        for part in parts[:-1]:
+            parent = parent / part
+            if parent.is_symlink() or (parent.exists() and not parent.is_dir()):
+                raise ValueError(f"Unsafe archive parent path: {parent}")
+            parent.mkdir(exist_ok=True)
+        target = parent / parts[-1]
+        if target.exists() or target.is_symlink():
+            raise FileExistsError(f"Archive extraction would overwrite: {target}")
+
+        source = tf.extractfile(member)
+        if source is None:
+            raise ValueError(f"Unable to read archive member: {name!r}")
+        written = 0
+        try:
+            with source, target.open("xb") as output:
+                while chunk := source.read(65536):
+                    written += len(chunk)
+                    if written > member.size or written > max_file_bytes:
+                        raise ValueError(f"Archive member exceeded declared size: {name!r}")
+                    output.write(chunk)
+            if written != member.size:
+                raise ValueError(f"Archive member size mismatch: {name!r}")
+        except Exception:
+            target.unlink(missing_ok=True)
+            raise
+
+
 def _load_profile(name: str) -> dict[str, Any]:
     path = PROFILES_DIR / f"{name}.yaml"
     if not path.is_file():
@@ -232,7 +302,7 @@ def _cmd_local_collect(args: argparse.Namespace) -> int:
         return res.returncode
 
     with tarfile.open(raw_tar, "r:*") as tf:
-        tf.extractall(artifacts_dir, filter="data")
+        _extract_tar_safely(tf, artifacts_dir)
 
     host_info = json.loads((artifacts_dir / "volatile" / "host_info.json").read_text(encoding="utf-8"))
     c_manifest = json.loads((out_dir / "collector_manifest.json").read_text(encoding="utf-8"))
