@@ -18,6 +18,7 @@ def build_remote_collector_command(
     examiner: str,
     authority: str,
     tlp: str,
+    max_bytes: int | None = None,
 ) -> str:
     """Build a POSIX-shell-safe command for SSH's remote command interface."""
     if not remote_bin or remote_bin.startswith("-") or not REMOTE_BIN_PATTERN.fullmatch(remote_bin):
@@ -32,6 +33,10 @@ def build_remote_collector_command(
         "--tlp", tlp,
         "--stdout",
     ]
+    if max_bytes is not None:
+        if max_bytes <= 0:
+            raise ValueError("Remote collection byte limit must be positive")
+        argv.extend(["--max-bytes", str(max_bytes)])
     return " ".join(shlex.quote(arg) for arg in argv)
 
 
