@@ -91,12 +91,18 @@ make all static bench-static test-helpers
 # Run Day 1 syscall benchmark probe
 ./bench/bench_syscalls_static --json
 
-# Run ptrace zero-write audit + deleted-exe/Ed25519/LD_PRELOAD/churn test suite
+# Run ptrace zero-write audit + deleted-exe/Ed25519/LD_PRELOAD/adversarial/Member 3 tests
 cd ..
-python3 -m unittest tests/test_member1_e2e.py -v
+python3 -m unittest tests/test_member1_e2e.py tests/adversarial/test_collector_adversarial.py tests/units/test_member3_validation.py -v
+
+# Run safe zero-host-mutation end-to-end live demo (pass --keep to inspect in python3 -m tui.app)
+./lab/run_safe_local_demo.sh
+
+# Run collector performance + ptrace + blind synthetic benchmark
+./lab/benchmark.sh
 ```
 
-See [docs/kernel-compat-and-fallbacks.md](docs/kernel-compat-and-fallbacks.md) for measured baseline numbers and fallback rules.
+> **Disposable VM Lab Scripts:** `lab/setup_tier1_ctf.sh`, `lab/setup_tier2_evasion.sh`, `lab/setup_tier3_preload.sh`, and `lab/setup_tier4_kernel.sh` require `--confirm-lab-vm` (and support `--cleanup`) so they never run accidentally on an analyst workstation. See [docs/architecture.md](docs/architecture.md), [docs/threat-model.md](docs/threat-model.md), [docs/limitations.md](docs/limitations.md), and [docs/kernel-compat-and-fallbacks.md](docs/kernel-compat-and-fallbacks.md).
 
 ### Target Workflow (Planned Across Days 2–5)
 
