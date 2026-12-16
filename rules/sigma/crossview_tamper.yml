@@ -1,0 +1,13 @@
+{
+  "title": "Cross-view observation mismatch",
+  "id": "M3-SIGMA-CROSSVIEW-001",
+  "status": "stable",
+  "description": "Flags collector records that explicitly report an observation mismatch between independent views.",
+  "logsource": {"category": "crossview"},
+  "detection": {
+    "selection": {"status": "OBSERVATION_TAMPERED"},
+    "condition": "selection"
+  },
+  "level": "critical",
+  "tags": ["attack.defense_evasion", "attack.t1014"]
+}

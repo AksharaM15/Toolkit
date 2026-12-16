@@ -1,34 +1,49 @@
-# Member 3 Testing and Validation
+# Member 3: Detection, Replay, TUI, and Lab Validation
 
-This contribution adds an offline validation layer around interfaces that exist in the repository today. It does not add a Sigma/YARA detector, replay command, TUI, VM lab, or detection metrics: those components are absent. The suspicious fixture is evaluated through the existing `analysis.correlate_findings` interface, whose results are investigation leads rather than detector verdicts.
+Member 3's offline analysis layer lives in `detection/`, `tui/`, `rules/`, `exports/`, `reporting/`, and the synthetic cases under `lab/` and `tests/fixtures/member3/`. It reads evidence files and tar members without extracting them or executing collected content.
 
-## Test architecture
-
-- `lab/ground_truth.yaml` lists four Level 1 cases: clean baseline, inert suspicious persistence text, custody integrity, and malformed schema records. It uses JSON syntax, which is also valid YAML 1.2, so the tests can read it with Python's standard library and no new YAML dependency.
-- `tests/fixtures/member3/` contains fixed synthetic persistence outputs and one JSONL record for each checked-in schema. No host data, credentials, executable payloads, or active configuration changes are used.
-- `tests/units/test_member3_validation.py` checks the ground-truth entries and fixture references, schema-required fields/types/enums/bounds, existing correlation output, and custody-chain tamper detection. Its schema helper implements the subset of JSON Schema keywords used by this repository's five schemas; it is not a general JSON Schema validator.
-- The custody test creates its supported-format JSONL in a temporary directory, verifies the untouched chain, changes an event payload, then verifies rejection. This keeps generated state out of the repository.
-
-## Run the Member 3 tests
+## Replay and triage
 
 From the repository root:
+
+```bash
+python3 -m detection.cli replay ./case.tar --output replay.json
+python3 -m detection.cli triage ./case.tar
+python3 -m detection.cli report ./case.tar --output report.md
+python3 -m tui.app replay.json
+```
+
+Replay accepts a case directory, JSON/JSONL artifact, or tar bundle. It parses JSON and JSONL records, evaluates the checked-in rules, runs the existing correlation layer, builds a UTC timeline, and reports manifest artifact hashes and custody-chain verification when those records are present. Archive members are never extracted; absolute/traversal paths, duplicate paths, symlinks, oversized members, and oversized bundles are rejected or skipped safely. Pass `--public-key key.pem` to replay/triage/report when a PEM Ed25519 public key is available; without a key, a manifest signature is reported as not checked.
+
+`python3 -m tui.app <case-or-report.json>` opens four read-only screens: triage, findings, process hierarchy, and integrity proof. It falls back to a text summary when stdin or stdout is not a terminal.
+
+## Detection rules and exports
+
+- `rules/sigma/*.yml` are JSON-form YAML documents and therefore valid YAML 1.2. The dependency-free evaluator supports field selections, `contains`, `startswith`, `endswith`, `equals`, and `re`, plus boolean conditions over selection names. This is a documented Sigma subset, not a complete Sigma implementation.
+- `rules/yara/*.yar` use the scanner's safe text-only subset: quoted strings with optional `nocase`, and `any of them`, `all of them`, or one string identifier as the condition. Binary YARA modules and arbitrary YARA expressions are not evaluated.
+- Findings are combined with the repository's correlation leads. Rule findings include artifact references and stable identifiers without copying the full evidence content into the report.
+- Export formats are available with `python3 -m detection.cli export CASE --format stix|navigator|plaso`. STIX indicators are emitted only for findings with a file path; ATT&CK Navigator includes techniques named by rule tags; Plaso output is JSON Lines derived from the replay timeline.
+
+## Day 5 blind synthetic scoring
+
+Run the offline scoring pass with:
+
+```bash
+python3 lab/score_ground_truth.py --blind
+```
+
+The runner replays one clean baseline and synthetic L1, L2, and L3 observations, then compares predictions with labels. `--blind` omits per-case labels and predictions from stdout while preserving aggregate TP/FP/FN/TN, precision, and recall. All inputs are inert test records; this does not claim to be a live or blind virtual-machine exercise and never launches a payload or changes host configuration.
+
+The deterministic unit suite is:
 
 ```bash
 python3 -m unittest tests/units/test_member3_validation.py -v
 ```
 
-The expected output is six passing tests and `OK`. The suite is deterministic, offline, and does not require root, a VM, network access, a TUI, or third-party test/schema/YAML packages.
+It validates fixture paths and schema records, the existing persistence correlation lead, rule replay determinism, L2/L3 expected indicators, path traversal rejection, custody tamper detection, and the aggregate scoring result.
 
-The suite reports assertions, not TP/FP/FN/TN metrics. There is no detector producing predictions to compare with labels. The suspicious fixture expects the existing correlation layer to return one `PERSISTENCE_LEAD` with `HIGH` severity; this is not represented as a Sigma/YARA detection result.
+## Scope boundaries
 
-## Adding a scenario
-
-Add a uniquely identified case to the `cases` array in `lab/ground_truth.yaml`, add small synthetic inputs beneath `tests/fixtures/member3/`, and write assertions against an existing collector, schema, verifier, analysis, detection, replay, or TUI interface. Keep expected outputs limited to behavior the implementation can actually produce. If detector/replay/TUI modules are added later, add integration tests for their actual APIs and update the ground truth with their supported finding identifiers and severities.
-
-## Current limitations and integration points
-
-- There is no `lab/` scenario runner, detection engine, offline replay module, or TUI in this repository. Ground truth is data exercised directly by the unittest suite; it is not a standalone lab runner.
-- The checked-in JSON Schemas cover volatile host/process/socket records, cross-view checks, and impact-ledger entries. The Python persistence collector output has no corresponding checked-in schema, so its fixture follows the collector/correlation record shape and is not claimed to be JSON-Schema validated.
-- The current correlation layer labels suspicious persistence observations as leads. It does not evaluate Sigma/YARA rules and does not produce detector predictions or performance metrics.
-- Existing package integration issues currently prevent the prior unit test module from importing. `python3 -m unittest tests/units/test_evidence_integrity.py -v` fails while importing `collectors/packages.py` with `SyntaxError: expected 'except' or 'finally' block` at line 149. `evidence/__init__.py` also imports `sign_manifest_bytes` and `verify_manifest_bytes`, which are not defined in `evidence/signing.py`. The Member 3 custody test loads the existing `evidence/custody.py` file directly to test its implementation without changing that other member's package facade. These production issues need the owning member's integration fix before the existing unit module can run.
-- The native collector end-to-end test builds and runs low-level test helpers and can exercise process collection. It was not run as part of this offline fixture suite.
+- Member 3's changes are limited to its unoccupied analysis, detection, TUI, export/report, lab, fixture, and Member 3 test/documentation paths. Shared collector, evidence, storage, and existing analysis modules are consumed without edits.
+- The lab uses synthetic replay inputs rather than provisioning or altering a VM. Live L1-L3 VM scenarios and independent validation on multiple operating systems still require a dedicated disposable lab environment.
+- Manifest verification here checks artifact hashes; Ed25519 signature verification is performed only when the analyst supplies a public key. Existing package integration issues in other tracks may still prevent the unrelated `tests/units/test_evidence_integrity.py` module from importing; they are outside Member 3's file ownership.
