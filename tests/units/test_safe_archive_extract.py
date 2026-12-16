@@ -13,9 +13,13 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from cli import _extract_tar_safely  # noqa: E402
+from detection.replay import MAX_TOTAL_BYTES  # noqa: E402
 
 
 class TestSafeArchiveExtract(unittest.TestCase):
+    def test_replay_cap_supports_full_collection_profile(self) -> None:
+        self.assertEqual(MAX_TOTAL_BYTES, 512 * 1024 * 1024)
+
     def _archive(self, path: Path, entries: list[tuple[tarfile.TarInfo, bytes]]) -> None:
         with tarfile.open(path, "w") as tf:
             for info, content in entries:
