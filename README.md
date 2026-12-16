@@ -20,14 +20,20 @@ Traditional live-response scripts run host tools (`ps`, `ss`, `netstat`, `ls`, `
 ┌─────────────────────────────────────────────┐       ┌──────────────────────────────────────────────────┐
 │ Suspect Linux Host (NEVER install Python)   │       │ Clean Analyst Workstation (Offline Analysis)     │
 │                                             │       │                                                  │
-│  toolkit-collect-static (Static C Binary)   │  .tar │  toolkit (Python CLI + Interactive TUI)          │
+│  toolkit-collect-static (Static C Binary)   │  .tar │  toolkit (Python CLI + Colorized 4-Tab TUI)      │
 │  ├─ PR_SET_NO_NEW_PRIVS + Landlock + seccomp├──────▶│  ├─ Ed25519 + RFC 8785 + SHA-256 verification    │
-│  ├─ st_dev same-device write refusal        │stream │  ├─ SQLite normalized store & UTC timeline       │
-│  ├─ O_NOATIME + O_NOFOLLOW + statx          │  or   │  ├─ Sigma & YARA rules + cross-view correlation │
-│  ├─ 5 cross-view checks + (deleted) exe rec.│  USB  │  ├─ Deterministic offline `replay` & `diff`      │
-│  └─ Forensic Impact Ledger + self-noise tag │       │  └─ 60-sec `triage`, `tui`, STIX/ATT&CK/BSA-s63 │
+│  ├─ st_dev same-device write refusal        │stream │  ├─ Cross-Domain Attack Chains + Risk Ranker     │
+│  ├─ O_NOATIME + O_NOFOLLOW + statx          │  or   │  ├─ Stealth & Anti-Forensics Detectors           │
+│  ├─ 5 cross-view checks + (deleted) exe rec.│  USB  │  ├─ Sigma, YARA, Allowlists & UTC Timeline       │
+│  ├─ /proc/<pid>/environ stealth flags       │       │  ├─ Visual CSP-HTML Reports & BSA s.63 Certs     │
+│  └─ Forensic Impact Ledger + self-noise tag │       │  └─ Offline `replay`, `diff`, STIX/ATT&CK/Plaso  │
 └─────────────────────────────────────────────┘       └──────────────────────────────────────────────────┘
 ```
+
+### Sharp Detection & Triage Capabilities
+- **Cross-Domain Attack Correlation:** Links separate clues into corroborated kill chains—`Process -> Socket -> Persistence` (`CHAIN-PROC-SOCK-PERSIST`), `Auth -> Privilege Escalation` (`CHAIN-AUTH-PRIVESC`), and `Evasion + Implant` (`CHAIN-EVASION-IMPLANT`).
+- **Stealth & Anti-Forensics Detectors:** Inspects `/proc/<pid>/environ` in static C for `LD_PRELOAD` and history evasion (`HISTFILE=/dev/null`, `HISTSIZE=0`), plus shell history truncation, DNS/resolver hijacks (`/etc/hosts`, `/etc/resolv.conf`), web-shell patterns, and exposed `docker.sock` mounts.
+- **Automated Risk Scoring (0–100) + Top-5 Ranker & Allowlists:** Ranks every finding by **Severity + Confidence + Evidence Quality** (`CONSISTENT` / `OBSERVATION_TAMPERED` / `RACED`) so 60-second triage surfaces real threats first while `profiles/allowlist.yaml` mutes known-good noise transparently.
 
 | Capability | `toolkit` | UAC | Velociraptor | CatScale | `rkhunter` / `chkrootkit` |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -109,21 +115,21 @@ toolkit doctor
 ### Verification, Triage & Interactive Analysis (Offline)
 | Command | What It Does |
 | :--- | :--- |
-| `toolkit verify <case>` | Verifies SHA-256 digests of every `.tar` member against `manifest.json`, validates Ed25519 `manifest.sig`, and checks the hash-chained `custody.jsonl`. |
-| `toolkit triage <case>` | Prints the 60-second verdict: integrity status plus top high-confidence findings. |
-| `toolkit findings <case>` | Lists all Sigma detections, YARA hits, and correlation leads with artifact references. |
-| `toolkit process-tree <case>` | Renders collected processes with `(deleted)`, `memfd:`, `/tmp`/`/dev/shm`, and anonymous `RWX` flags. |
+| `toolkit verify <case>` | Verifies SHA-256 digests, Ed25519 signature, and hash-chained `custody.jsonl` (`--json` for machine output). |
+| `toolkit triage <case>` | Prints the 60-second verdict, Risk Score (0–100), correlated attack chains, and Top 5 ranked threats (`--allowlist` supported). |
+| `toolkit findings <case>` | Lists all ranked Sigma, YARA, stealth, and attack-chain findings with plain-English explanations & next actions. |
+| `toolkit process-tree <case>` | Highlights flagged/deleted/evasive processes at the top, followed by the full parent-child tree. |
 | `toolkit timeline <case>` | Displays the chronological UTC timeline across persistence, logs, metadata checks, and custody events. |
-| `toolkit tui <case>` | Launches the interactive 4-screen curses terminal UI (`1` Triage, `2` Findings, `3` Process Tree, `4` Integrity Proof; `j`/`k` scroll, `q` quit). |
+| `toolkit tui <case>` | Launches the colorized 4-screen curses terminal UI (`1` Triage, `2` Findings, `3` Processes, `4` Proof & Cross-View; `Tab`/arrows/scroll, `q` quit). |
 | `toolkit diff <baseline> <current>` | Compares a clean baseline snapshot against a suspect snapshot for added/modified/removed persistence, packages, and file metadata. |
 | `toolkit replay <case>` | Re-evaluates a `.tar` or case directory deterministically against Sigma and YARA rules without modifying or extracting files. |
 
 ### Reports, Exports & Certificates
 | Command | What It Does |
 | :--- | :--- |
-| `toolkit report <case> --format html --redact-secrets --output out.html` | Exports a sanitized `text`, `json`, `markdown`, or strict-CSP (`default-src 'none'`) `html` report with secrets/tokens redacted. |
+| `toolkit report <case> --format html --redact-secrets --output out.html` | Exports a visual CSP-hardened (`default-src 'none'`) HTML, Markdown, JSON, or text report with secrets redacted and prints a clickable `file://` link. |
 | `toolkit export <case> --format stix\|navigator\|plaso` | Exports findings to STIX 2.1, MITRE ATT&CK Navigator JSON, or Plaso JSONL. |
-| `toolkit certificate <case> --template bsa-s63` | Generates a draft Bharatiya Sakshya Adhiniyam (BSA) Section 63 electronic evidence certificate from verified bundle metadata *(requires legal review before court use)*. |
+| `toolkit certificate <case> --format html --output cert.html` | Generates a printable HTML or Markdown draft Bharatiya Sakshya Adhiniyam (BSA) Section 63 electronic evidence certificate with clickable `file://` link *(requires legal review)*. |
 
 ---
 
@@ -156,11 +162,12 @@ toolkit certificate /tmp/toolkit-demo
 # Syscall probe, quick/standard collection timing, ptrace audit & blind synthetic scoring:
 toolkit benchmark
 
-# Full 31-test automated suite (unit, E2E, adversarial, fuzz, CLI):
+# Full 33-test automated suite (unit, E2E, adversarial, fuzz, CLI, stealth/chains):
 python3 -m unittest \
   tests/test_member1_e2e.py \
   tests/units/test_evidence_integrity.py \
   tests/units/test_member3_validation.py \
+  tests/units/test_risk_and_stealth.py \
   tests/adversarial/test_collector_adversarial.py \
   tests/fuzz/test_parser_fuzz.py \
   tests/vm_ci/test_cli_end_to_end.py -v

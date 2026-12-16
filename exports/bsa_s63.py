@@ -78,3 +78,94 @@ def render_bsa_s63_certificate(
         "",
     ]
     return "\n".join(lines)
+
+
+def render_bsa_s63_html(
+    report: dict[str, Any],
+    manifest: dict[str, Any] | None = None,
+    manifest_bytes: bytes | None = None,
+) -> str:
+    """Render a clean, printable CSP-hardened HTML BSA Section 63 draft certificate."""
+    import html as _html
+
+    manifest = manifest or {}
+    host = manifest.get("host") or {}
+    collector = manifest.get("collector") or {}
+    provenance = manifest.get("provenance") or {}
+    sandbox = collector.get("sandbox") or {}
+    integrity = report.get("integrity") or {}
+    m_status = integrity.get("manifest") or {}
+    c_status = integrity.get("custody") or {}
+    m_sha = (
+        hashlib.sha256(manifest_bytes).hexdigest()
+        if manifest_bytes is not None
+        else hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+        if manifest
+        else "unavailable"
+    )
+
+    def e(v: Any) -> str:
+        return _html.escape(terminal_safe(v), quote=True)
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+  <title>BSA Section 63 Draft Certificate — {e(report.get('case_id', 'unknown'))}</title>
+  <style>
+    body{{font-family:Georgia,'Times New Roman',serif;background:#f8fafc;color:#0f172a;margin:0;padding:32px}}
+    .sheet{{max-width:860px;margin:0 auto;background:#fff;border:2px solid #1e293b;padding:36px 42px;box-shadow:0 8px 30px rgba(15,23,42,.08)}}
+    h1{{font-size:1.3rem;text-align:center;text-transform:uppercase;letter-spacing:.04em;margin:0 0 8px}}
+    .sub{{text-align:center;color:#475569;font-size:.9rem;margin-bottom:20px}}
+    .notice{{background:#fef3c7;border-left:4px solid #d97706;padding:12px 14px;font-family:system-ui,sans-serif;font-size:.88rem;margin-bottom:22px}}
+    h2{{font-size:1.05rem;border-bottom:1px solid #cbd5e1;padding-bottom:4px;margin-top:22px;font-family:system-ui,sans-serif}}
+    table{{width:100%;border-collapse:collapse;font-family:system-ui,sans-serif;font-size:.9rem;margin-top:8px}}
+    td{{padding:7px 10px;border-bottom:1px solid #e2e8f0;vertical-align:top}}
+    td:first-child{{width:38%;font-weight:600;color:#334155}}
+    code{{font-family:ui-monospace,SFMono-Regular,monospace;background:#f1f5f9;padding:2px 6px;border-radius:4px;word-break:break-all;font-size:.84rem}}
+    .sig-box{{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-top:28px;font-family:system-ui,sans-serif;font-size:.88rem}}
+    .sig-line{{border-top:1px solid #334155;padding-top:8px;margin-top:42px}}
+  </style>
+</head>
+<body>
+<div class="sheet">
+  <h1>Draft Certificate Under Section 63, Bharatiya Sakshya Adhiniyam (BSA), 2023</h1>
+  <div class="sub">Electronic Evidence Acquisition &amp; Cryptographic Integrity Record</div>
+  <div class="notice"><strong>LEGAL REVIEW NOTICE:</strong> Automated technical draft generated from verified forensic bundle metadata. Review and complete with legal counsel before court submission.</div>
+
+  <h2>1. Case &amp; Provenance Metadata</h2>
+  <table>
+    <tr><td>Case Identifier</td><td><code>{e(report.get('case_id', 'unknown'))}</code></td></tr>
+    <tr><td>Bundle Identifier</td><td><code>{e(manifest.get('bundle_id', 'unspecified'))}</code></td></tr>
+    <tr><td>Examiner</td><td>{e(provenance.get('examiner', 'unspecified'))}</td></tr>
+    <tr><td>Legal Authority / Ref</td><td><code>{e(provenance.get('legal_authority', 'unspecified'))}</code></td></tr>
+    <tr><td>TLP Classification</td><td>{e(provenance.get('tlp', 'AMBER'))}</td></tr>
+    <tr><td>Generated At (UTC)</td><td><code>{e(datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'))}</code></td></tr>
+  </table>
+
+  <h2>2. Part A — Acquisition Device &amp; Kernel Sandbox Particulars</h2>
+  <table>
+    <tr><td>Target Hostname / Boot ID</td><td><code>{e(host.get('hostname', 'unknown'))}</code> / <code>{e(host.get('boot_id', 'unknown'))}</code></td></tr>
+    <tr><td>Operating System &amp; Kernel</td><td>{e(host.get('os_id', 'linux'))} {e(host.get('os_version', ''))} (<code>{e(host.get('kernel_release', 'unknown'))}</code>, {e(host.get('arch', ''))})</td></tr>
+    <tr><td>Collector &amp; Transport</td><td><code>{e(collector.get('name', 'toolkit-collect'))} v{e(collector.get('version', 'unknown'))}</code> via <code>{e(collector.get('transport', 'unknown'))}</code></td></tr>
+    <tr><td>Read-Only Sandbox Lock</td><td><code>no_new_privs={e(sandbox.get('no_new_privs'))}, seccomp={e(sandbox.get('seccomp_enforced'))}, landlock={e(sandbox.get('landlock_enforced'))}</code></td></tr>
+  </table>
+
+  <h2>3. Part B — Cryptographic Hash &amp; Custody Verification</h2>
+  <table>
+    <tr><td>Manifest Canonical SHA-256</td><td><code>{e(m_sha)}</code></td></tr>
+    <tr><td>Artifacts Verified</td><td>{e(report.get('artifact_count', 0))}</td></tr>
+    <tr><td>Manifest Hash Integrity</td><td><code>{e(m_status.get('valid'))}</code></td></tr>
+    <tr><td>Ed25519 Detached Signature</td><td><code>{e((m_status.get('signature') or {}).get('valid'))}</code></td></tr>
+    <tr><td>Hash-Chained Custody Log</td><td><code>{e(c_status.get('valid'))}</code></td></tr>
+  </table>
+
+  <div class="sig-box">
+    <div><div class="sig-line"><strong>Part A Affirmation:</strong> Person in Lawful Control (Name, Designation, Date)</div></div>
+    <div><div class="sig-line"><strong>Part B Affirmation:</strong> Authorized Forensic Expert (Name, Seal, Date)</div></div>
+  </div>
+</div>
+</body>
+</html>
+"""

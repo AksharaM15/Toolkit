@@ -1,0 +1,14 @@
+{
+  "title": "Stealth process environment evasion or LD_PRELOAD",
+  "id": "M3-SIGMA-ENV-STEALTH-001",
+  "status": "stable",
+  "description": "Flags processes with LD_PRELOAD or shell history suppression (HISTFILE=/dev/null, HISTSIZE=0) in /proc/<pid>/environ.",
+  "logsource": {"category": "process_creation"},
+  "detection": {
+    "selection_preload": {"flags.env_ld_preload": true},
+    "selection_hist": {"flags.env_hist_evasion": true},
+    "condition": "selection_preload or selection_hist"
+  },
+  "level": "high",
+  "tags": ["attack.defense_evasion", "attack.t1574.006", "attack.t1562.003"]
+}

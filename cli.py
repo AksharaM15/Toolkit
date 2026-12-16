@@ -5,8 +5,8 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import html
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -20,7 +20,13 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from analysis.diff import diff_snapshots  # noqa: E402
-from collectors import collect_logs_and_files, collect_packages, collect_persistence  # noqa: E402
+from analysis.risk_and_chains import enrich_and_rank_report  # noqa: E402
+from collectors import (  # noqa: E402
+    collect_logs_and_files,
+    collect_packages,
+    collect_persistence,
+    collect_stealth_indicators,
+)
 from detection.replay import DEFAULT_SIGMA_RULES, DEFAULT_YARA_RULES, ReplayError, replay_case  # noqa: E402
 from evidence import (  # noqa: E402
     append_custody_event_jsonl,
@@ -32,10 +38,11 @@ from evidence import (  # noqa: E402
     verify_tar_against_manifest,
     write_manifest,
 )
-from exports.bsa_s63 import render_bsa_s63_certificate  # noqa: E402
+from exports.bsa_s63 import render_bsa_s63_certificate, render_bsa_s63_html  # noqa: E402
 from exports.navigator_export import build_navigator_layer  # noqa: E402
 from exports.plaso_export import export_jsonl as export_plaso_jsonl  # noqa: E402
 from exports.stix_export import build_stix_bundle  # noqa: E402
+from reporting.report import render_html as render_visual_html  # noqa: E402
 from reporting.report import render_markdown  # noqa: E402
 from reporting.sanitize import terminal_safe  # noqa: E402
 from store.sqlite_store import EvidenceStore  # noqa: E402
@@ -49,6 +56,7 @@ TOOLKIT_VERSION = "0.2.0"
 COLLECTOR_BIN = REPO_ROOT / "collector-c" / "bin" / "toolkit-collect-static"
 PROFILES_DIR = REPO_ROOT / "profiles"
 LAB_DIR = REPO_ROOT / "lab"
+DEFAULT_ALLOWLIST = PROFILES_DIR / "allowlist.yaml"
 
 _SECRET_RE = re.compile(
     r"(?i)(password|passwd|secret|token|api[_-]?key|authorization)\s*[:=]\s*\S+"
@@ -58,23 +66,57 @@ _PEM_RE = re.compile(
     re.DOTALL,
 )
 
-CLI_EPILOG = """\
-command groups:
-  setup & health     version, doctor, profiles list
-  acquisition        collect, remote collect, local collect
-  integrity & view   verify, triage, findings, process-tree, timeline, tui
-  analysis & output  diff, replay, report, export, certificate
-  pre-incident lab   demo, benchmark, lab status, lab run-tier
 
-quick examples:
-  toolkit doctor
-  toolkit collect --profile quick --seccomp-only --output /tmp/case-001
-  toolkit remote collect analyst@192.168.1.50 --profile quick --output ./cases/case-001
-  toolkit verify ./cases/case-001
-  toolkit triage ./cases/case-001
-  toolkit tui ./cases/case-001
-  toolkit demo --keep
-"""
+def _use_color() -> bool:
+    return sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+
+
+def _c(code: str, text: str) -> str:
+    if not _use_color():
+        return text
+    return f"\033[{code}m{text}\033[0m"
+
+
+def _print_clean_help() -> None:
+    print(f"{_c('1;36', 'toolkit')} v{TOOLKIT_VERSION} — Read-Only Linux Host Forensics & Offline Triage\n")
+    groups = [
+        ("Setup & Health", [
+            ("toolkit doctor", "Verify workstation dependencies, static C binary & rules"),
+            ("toolkit profiles list", "List acquisition profiles (quick, standard, full, targeted)"),
+            ("toolkit version", "Show installed toolkit version"),
+        ]),
+        ("Acquisition (Target / Local)", [
+            ("toolkit collect --dry-run", "Check kernel sandbox & read-only guardrails without collecting"),
+            ("toolkit collect --output DIR", "Collect local volatile/cross-view + signed bundle"),
+            ("toolkit remote collect HOST --output DIR", "Stream static collector over hardened SSH into bundle.tar"),
+        ]),
+        ("Verification & Triage (Offline)", [
+            ("toolkit verify CASE", "Verify SHA-256 manifest, Ed25519 signature & custody chain"),
+            ("toolkit triage CASE", "60-second verdict, Risk Score & Top 5 ranked threats"),
+            ("toolkit tui CASE", "Launch colorized 4-screen interactive terminal UI"),
+            ("toolkit findings CASE", "Detailed Sigma, YARA, stealth & chain findings"),
+            ("toolkit process-tree CASE", "Inspect flagged processes & full parent-child tree"),
+            ("toolkit timeline CASE", "Show chronological UTC timeline"),
+        ]),
+        ("Analysis, Reports & Exports", [
+            ("toolkit diff BASELINE CURRENT", "Compare clean baseline against current snapshot"),
+            ("toolkit replay CASE", "Deterministic offline rule replay (JSON)"),
+            ("toolkit report CASE --format html --output r.html", "Generate CSP-hardened HTML/MD/JSON report (+ file:// link)"),
+            ("toolkit export CASE --format stix|navigator|plaso", "Export findings to STIX 2.1, ATT&CK Navigator or Plaso"),
+            ("toolkit certificate CASE --format html --output c.html", "Generate BSA Section 63 draft certificate (+ file:// link)"),
+        ]),
+        ("Pre-Incident Lab & Demo", [
+            ("toolkit demo [--keep]", "Run safe zero-mutation live demo (kept at /tmp/toolkit-demo)"),
+            ("toolkit benchmark", "Measure syscall speed, ptrace 0-write audit & blind score"),
+            ("toolkit lab status | run-tier <1-4>", "Manage disposable VM attack fixtures (--confirm-lab-vm)"),
+        ]),
+    ]
+    for title, rows in groups:
+        print(_c("1;33", title))
+        for cmd, desc in rows:
+            print(f"  {_c('36', f'{cmd:<54}')} {desc}")
+        print()
+    print("Run `toolkit <command> --help` for full flags on any subcommand.")
 
 
 def _redact_text(text: str) -> str:
@@ -100,27 +142,6 @@ def _load_profile(name: str) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _render_html_report(report: dict[str, Any], redact: bool) -> str:
-    md_body = render_markdown(report)
-    if redact:
-        md_body = _redact_text(md_body)
-    escaped = html.escape(md_body, quote=True)
-    case_id = html.escape(terminal_safe(report.get("case_id", "unknown")), quote=True)
-    return (
-        "<!DOCTYPE html>\n"
-        "<html lang=\"en\">\n"
-        "<head>\n"
-        "  <meta charset=\"utf-8\">\n"
-        "  <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'\">\n"
-        f"  <title>Toolkit Report - {case_id}</title>\n"
-        "</head>\n"
-        "<body>\n"
-        f"<pre>{escaped}</pre>\n"
-        "</body>\n"
-        "</html>\n"
-    )
-
-
 def _cmd_version(_args: argparse.Namespace) -> int:
     print(f"toolkit {TOOLKIT_VERSION}")
     return 0
@@ -137,7 +158,7 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
         "toolkit_on_path": shutil.which("toolkit") is not None,
         "sigma_rules_count": len(list(DEFAULT_SIGMA_RULES.glob("*.yml"))),
         "yara_rules_count": len(list(DEFAULT_YARA_RULES.glob("*.yar"))),
-        "profiles_count": len(list(PROFILES_DIR.glob("*.yaml"))),
+        "profiles_count": len([p for p in PROFILES_DIR.glob("*.yaml") if p.name != "allowlist.yaml"]),
     }
     print(json.dumps(checks, indent=2, sort_keys=True))
     return 0 if checks["collector_c_static_exists"] else 1
@@ -145,8 +166,11 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
 
 def _cmd_profiles_list(_args: argparse.Namespace) -> int:
     for p in sorted(PROFILES_DIR.glob("*.yaml")):
+        if p.name == "allowlist.yaml":
+            continue
         data = json.loads(p.read_text(encoding="utf-8"))
-        print(f"{data.get('name', p.stem):<12} {data.get('description', '')}")
+        pname = f"{data.get('name', p.stem):<12}"
+        print(f"{_c('36', pname)} {data.get('description', '')}")
     return 0
 
 
@@ -229,6 +253,10 @@ def _cmd_local_collect(args: argparse.Namespace) -> int:
             k_path = artifacts_dir / "packages" / "pkg_integrity.json"
             k_path.parent.mkdir(parents=True, exist_ok=True)
             k_path.write_text(json.dumps(pkgs, indent=2), encoding="utf-8")
+        stealth = collect_stealth_indicators("/")
+        s_path = artifacts_dir / "stealth" / "stealth.json"
+        s_path.parent.mkdir(parents=True, exist_ok=True)
+        s_path.write_text(json.dumps(stealth, indent=2), encoding="utf-8")
 
     collector_info = c_manifest["collector"]
     collector_info["sha256"] = _sha256_file(COLLECTOR_BIN)
@@ -275,20 +303,12 @@ def _cmd_local_collect(args: argparse.Namespace) -> int:
     (artifacts_dir / "custody.jsonl").write_bytes(custody_path.read_bytes())
 
     store = EvidenceStore(out_dir / "case.sqlite3")
-    if (artifacts_dir / "persistence" / "persistence.json").is_file():
-        store.ingest_collector_output(
-            json.loads((artifacts_dir / "persistence" / "persistence.json").read_text(encoding="utf-8"))
-        )
-    if (artifacts_dir / "logs" / "logs_and_files.json").is_file():
-        store.ingest_collector_output(
-            json.loads((artifacts_dir / "logs" / "logs_and_files.json").read_text(encoding="utf-8"))
-        )
-    if (artifacts_dir / "packages" / "pkg_integrity.json").is_file():
-        store.ingest_collector_output(
-            json.loads((artifacts_dir / "packages" / "pkg_integrity.json").read_text(encoding="utf-8"))
-        )
+    for rel in ("persistence/persistence.json", "logs/logs_and_files.json", "packages/pkg_integrity.json"):
+        p = artifacts_dir / rel
+        if p.is_file():
+            store.ingest_collector_output(json.loads(p.read_text(encoding="utf-8")))
 
-    print(f"[+] Case ready: {out_dir}")
+    print(f"{_c('1;32', '[+] Case bundle ready:')} {out_dir}")
     print(f"    Verify:  toolkit verify {out_dir}")
     print(f"    Triage:  toolkit triage {out_dir}")
     print(f"    TUI:     toolkit tui {out_dir}")
@@ -332,7 +352,7 @@ def _cmd_remote_collect(args: argparse.Namespace) -> int:
         target_host=args.target,
         details={"bytes_written": nbytes, "bundle_tar": str(bundle_tar)},
     )
-    print(f"[+] Remote bundle saved: {bundle_tar} ({nbytes} bytes)")
+    print(f"{_c('1;32', '[+] Remote bundle saved:')} {bundle_tar} ({nbytes} bytes)")
     return 0
 
 
@@ -375,16 +395,30 @@ def _cmd_evidence_verify(args: argparse.Namespace) -> int:
         sig_bytes = sig_path.read_bytes() if sig_path.is_file() else None
         tar_res = verify_tar_against_manifest(bundle_tar, manifest, sig_bytes, pub_key)
         cust_valid, cust_err = verify_custody_chain_jsonl(custody_path) if custody_path.is_file() else (None, [])
-        out = {"tar_verification": tar_res, "custody_valid": cust_valid, "custody_errors": cust_err}
-        print(json.dumps(out, indent=2, sort_keys=True))
         ok = bool(tar_res["all_hashes_match"]) and (tar_res["signature_valid"] in (True, None)) and (cust_valid in (True, None))
+        if getattr(args, "json", False):
+            out = {"tar_verification": tar_res, "custody_valid": cust_valid, "custody_errors": cust_err}
+            print(json.dumps(out, indent=2, sort_keys=True))
+        else:
+            badge = _c("1;32", "[VERIFIED]") if ok else _c("1;31", "[FAILED]")
+            print(f"{badge} Bundle: {bundle_tar.name} ({len(manifest.get('artifacts', []))} artifacts)")
+            print(f"  SHA-256 Hashes : {'PASS' if tar_res['all_hashes_match'] else 'FAIL'} (mismatches={len(tar_res['mismatches'])}, missing={len(tar_res['missing_in_tar'])}, extra={len(tar_res['extra_in_tar'])})")
+            print(f"  Ed25519 Sig    : {'PASS' if tar_res['signature_valid'] is True else 'NOT CHECKED' if tar_res['signature_valid'] is None else 'FAIL'}")
+            print(f"  Custody Chain  : {'PASS' if cust_valid is True else 'ABSENT' if cust_valid is None else 'FAIL'}")
         return 0 if ok else 1
 
     src = _resolve_case_source(case_path)
     report = replay_case(src, public_key_path=pub_key)
-    print(json.dumps(report["integrity"], indent=2, sort_keys=True))
     m_ok = report["integrity"]["manifest"].get("valid") in (True, None)
     c_ok = report["integrity"]["custody"].get("valid") in (True, None)
+    if getattr(args, "json", False):
+        print(json.dumps(report["integrity"], indent=2, sort_keys=True))
+    else:
+        ok = m_ok and c_ok
+        print(f"{_c('1;32', '[VERIFIED]') if ok else _c('1;31', '[FAILED]')} Case: {case_path}")
+        print(f"  Manifest : {report['integrity']['manifest'].get('valid')}")
+        print(f"  Signature: {(report['integrity']['manifest'].get('signature') or {}).get('valid')}")
+        print(f"  Custody  : {report['integrity']['custody'].get('valid')}")
     return 0 if (m_ok and c_ok) else 1
 
 
@@ -392,39 +426,56 @@ def _load_replay(args: argparse.Namespace) -> dict[str, Any]:
     case_path = Path(args.case)
     src = _resolve_case_source(case_path)
     pub = _resolve_public_key(case_path, getattr(args, "public_key", None))
-    return replay_case(
+    raw = replay_case(
         src,
         sigma_rule_dir=getattr(args, "sigma_rules", None),
         yara_rule_dir=getattr(args, "yara_rules", None),
         public_key_path=pub,
     )
+    allow_path = getattr(args, "allowlist", None) or (DEFAULT_ALLOWLIST if DEFAULT_ALLOWLIST.is_file() else None)
+    return enrich_and_rank_report(raw, src, allow_path)
+
+
+def _print_styled_lines(lines: list[str]) -> None:
+    for line in lines:
+        safe = terminal_safe(line)
+        up = safe.upper()
+        if any(tok in up for tok in ("[CRITICAL", "[HIGH", "[!]", "CRITICAL RISK", "HIGH RISK")):
+            print(_c("1;31", safe))
+        elif any(tok in up for tok in ("[MEDIUM", "PARTIAL", "UNAVAILABLE", "MEDIUM RISK", "[--]")):
+            print(_c("1;33", safe))
+        elif any(tok in up for tok in ("[OK]", "CONSISTENT", "CLEAN / LOW RISK")):
+            print(_c("1;32", safe))
+        elif safe.startswith(("VERDICT:", "TOP 5", "CORRELATED", "ALL FINDINGS", "FULL PROCESS", "CRYPTOGRAPHIC")):
+            print(_c("1;36", safe))
+        else:
+            print(safe)
 
 
 def _cmd_triage(args: argparse.Namespace) -> int:
     report = _load_replay(args)
-    lines = triage_view.render(report)
-    print("\n".join(terminal_safe(line) for line in lines))
+    _print_styled_lines(triage_view.render(report))
     return 0
 
 
 def _cmd_findings(args: argparse.Namespace) -> int:
     report = _load_replay(args)
-    print("\n".join(terminal_safe(line) for line in findings_view.render(report)))
+    _print_styled_lines(findings_view.render(report))
     return 0
 
 
 def _cmd_process_tree(args: argparse.Namespace) -> int:
     report = _load_replay(args)
-    print("\n".join(terminal_safe(line) for line in process_tree_view.render(report)))
+    _print_styled_lines(process_tree_view.render(report))
     return 0
 
 
 def _cmd_timeline(args: argparse.Namespace) -> int:
     report = _load_replay(args)
     for row in report.get("timeline", []):
-        print(f"{row.get('timestamp_utc')}  [{row.get('source')}]  {terminal_safe(row.get('summary'))}")
+        print(f"{_c('36', str(row.get('timestamp_utc')))}  [{row.get('source')}]  {terminal_safe(row.get('summary'))}")
     if not report.get("timeline"):
-        print("No timeline events recorded.")
+        print("No timeline events recorded in this bundle.")
     return 0
 
 
@@ -453,7 +504,9 @@ def _cmd_replay(args: argparse.Namespace) -> int:
     report = _load_replay(args)
     rendered = json.dumps(report, indent=2, sort_keys=True, ensure_ascii=False)
     if args.output:
-        Path(args.output).write_text(rendered + "\n", encoding="utf-8")
+        out_p = Path(args.output).resolve()
+        out_p.write_text(rendered + "\n", encoding="utf-8")
+        print(f"[+] Wrote replay JSON -> file://{out_p}")
     else:
         print(rendered)
     return 0
@@ -466,29 +519,34 @@ def _cmd_tui(args: argparse.Namespace) -> int:
     tui_args = [str(src)]
     if pub:
         tui_args.extend(["--public-key", str(pub)])
+    if getattr(args, "allowlist", None):
+        tui_args.extend(["--allowlist", str(args.allowlist)])
     return tui_app.main(tui_args)
 
 
 def _cmd_report(args: argparse.Namespace) -> int:
     report = _load_replay(args)
+    redact_fn = _redact_text if args.redact_secrets else None
     if args.format == "json":
         out = json.dumps(report, indent=2, sort_keys=True, ensure_ascii=False)
-        if args.redact_secrets:
-            out = _redact_text(out)
+        if redact_fn:
+            out = redact_fn(out)
     elif args.format == "html":
-        out = _render_html_report(report, args.redact_secrets)
+        out = render_visual_html(report, redact_fn=redact_fn)
     elif args.format == "text":
         out = "\n".join(terminal_safe(line) for line in triage_view.render(report))
-        if args.redact_secrets:
-            out = _redact_text(out)
+        if redact_fn:
+            out = redact_fn(out)
     else:
         out = render_markdown(report)
-        if args.redact_secrets:
-            out = _redact_text(out)
+        if redact_fn:
+            out = redact_fn(out)
 
     if args.output:
-        Path(args.output).write_text(out + "\n", encoding="utf-8")
-        print(f"[+] Wrote {args.format} report -> {args.output}")
+        out_p = Path(args.output).resolve()
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(out + "\n", encoding="utf-8")
+        print(f"{_c('1;32', '[+] Report saved:')} file://{out_p}")
     else:
         print(out)
     return 0
@@ -503,8 +561,10 @@ def _cmd_export(args: argparse.Namespace) -> int:
     else:
         out = export_plaso_jsonl(report).rstrip("\n")
     if args.output:
-        Path(args.output).write_text(out + "\n", encoding="utf-8")
-        print(f"[+] Wrote {args.format} export -> {args.output}")
+        out_p = Path(args.output).resolve()
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(out + "\n", encoding="utf-8")
+        print(f"{_c('1;32', '[+] Export saved:')} file://{out_p}")
     else:
         print(out)
     return 0
@@ -517,10 +577,16 @@ def _cmd_certificate(args: argparse.Namespace) -> int:
     manifest_path = (src / "manifest.json") if (src / "manifest.json").is_file() else (case_path / "manifest.json")
     manifest_bytes = manifest_path.read_bytes() if manifest_path.is_file() else None
     manifest = json.loads(manifest_bytes) if manifest_bytes else {}
-    cert = render_bsa_s63_certificate(report, manifest=manifest, manifest_bytes=manifest_bytes)
+    if args.format == "html":
+        cert = render_bsa_s63_html(report, manifest=manifest, manifest_bytes=manifest_bytes)
+    else:
+        cert = render_bsa_s63_certificate(report, manifest=manifest, manifest_bytes=manifest_bytes)
+
     if args.output:
-        Path(args.output).write_text(cert, encoding="utf-8")
-        print(f"[+] Wrote BSA Section 63 draft certificate -> {args.output}")
+        out_p = Path(args.output).resolve()
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(cert, encoding="utf-8")
+        print(f"{_c('1;32', '[+] BSA Section 63 certificate saved:')} file://{out_p}")
     else:
         print(cert)
     return 0
@@ -579,36 +645,32 @@ def _add_collect_args(sp: argparse.ArgumentParser) -> None:
     sp.add_argument("--authority", default="IR-2026-000")
     sp.add_argument("--tlp", default="AMBER", choices=["WHITE", "GREEN", "AMBER", "RED"])
     sp.add_argument("--seccomp-only", action="store_true", help="Fallback for unprivileged runs to read /proc/<pid>/exe")
-    sp.add_argument("--include-host-collectors", action="store_true", help="Also run Python persistence, logs & package checks")
+    sp.add_argument("--include-host-collectors", action="store_true", help="Also run persistence, logs, packages & stealth checks")
     sp.add_argument("--sign-key", help="PEM Ed25519 private key path (auto-generated if omitted)")
     sp.set_defaults(func=_cmd_local_collect)
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="toolkit",
-        description="Linux Host Forensics & Triage Toolkit",
-        epilog=CLI_EPILOG,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
+    parser = argparse.ArgumentParser(prog="toolkit", add_help=False)
+    parser.add_argument("-h", "--help", action="store_true", dest="root_help")
     sub = parser.add_subparsers(dest="command")
 
-    sub.add_parser("version", help="Print toolkit version").set_defaults(func=_cmd_version)
-    sub.add_parser("doctor", help="Verify workstation dependencies, static C binary & rules").set_defaults(func=_cmd_doctor)
+    sub.add_parser("version").set_defaults(func=_cmd_version)
+    sub.add_parser("doctor").set_defaults(func=_cmd_doctor)
 
-    prof = sub.add_parser("profiles", help="List available collection profiles")
+    prof = sub.add_parser("profiles")
     prof_sub = prof.add_subparsers(dest="profiles_cmd", required=True)
-    prof_sub.add_parser("list", help="List available profiles").set_defaults(func=_cmd_profiles_list)
+    prof_sub.add_parser("list").set_defaults(func=_cmd_profiles_list)
 
-    _add_collect_args(sub.add_parser("collect", help="Collect local host evidence (alias for `local collect`)"))
+    _add_collect_args(sub.add_parser("collect"))
 
-    loc = sub.add_parser("local", help="Local static collector workflow")
+    loc = sub.add_parser("local")
     loc_sub = loc.add_subparsers(dest="local_cmd", required=True)
-    _add_collect_args(loc_sub.add_parser("collect", help="Collect local host evidence using toolkit-collect-static"))
+    _add_collect_args(loc_sub.add_parser("collect"))
 
-    rem = sub.add_parser("remote", help="Remote hardened SSH collection")
+    rem = sub.add_parser("remote")
     rem_sub = rem.add_subparsers(dest="remote_cmd", required=True)
-    rc = rem_sub.add_parser("collect", help="Stream remote collector over hardened SSH into local bundle.tar")
+    rc = rem_sub.add_parser("collect")
     rc.add_argument("target", help="SSH destination [user@]host")
     rc.add_argument("--output", required=True, help="Local workstation case output directory")
     rc.add_argument("--profile", default="quick", choices=["quick", "standard", "full", "targeted"])
@@ -621,83 +683,92 @@ def build_parser() -> argparse.ArgumentParser:
     rc.add_argument("--remote-bin", default="toolkit-collect-static")
     rc.set_defaults(func=_cmd_remote_collect)
 
-    v_sp = sub.add_parser("verify", help="Verify manifest hashes, Ed25519 signature & custody chain")
-    v_sp.add_argument("case", help="Case directory or .tar bundle")
-    v_sp.add_argument("--public-key", help="PEM Ed25519 public key (auto-detected if in case/keys/)")
+    v_sp = sub.add_parser("verify")
+    v_sp.add_argument("case")
+    v_sp.add_argument("--public-key")
+    v_sp.add_argument("--json", action="store_true")
     v_sp.set_defaults(func=_cmd_evidence_verify)
 
-    ev = sub.add_parser("evidence", help="Evidence integrity verification commands")
+    ev = sub.add_parser("evidence")
     ev_sub = ev.add_subparsers(dest="evidence_cmd", required=True)
-    ev_v = ev_sub.add_parser("verify", help="Verify manifest hashes, Ed25519 signature & custody chain")
+    ev_v = ev_sub.add_parser("verify")
     ev_v.add_argument("case")
     ev_v.add_argument("--public-key")
+    ev_v.add_argument("--json", action="store_true")
     ev_v.set_defaults(func=_cmd_evidence_verify)
 
-    for cmd_name, desc, fn in [
-        ("triage", "Show 60-second triage verdict & top findings", _cmd_triage),
-        ("findings", "List all Sigma, YARA & correlation findings", _cmd_findings),
-        ("process-tree", "Show process hierarchy & suspicious execution flags", _cmd_process_tree),
-        ("timeline", "Show unified chronological UTC timeline", _cmd_timeline),
+    for cmd_name, fn in [
+        ("triage", _cmd_triage),
+        ("findings", _cmd_findings),
+        ("process-tree", _cmd_process_tree),
+        ("timeline", _cmd_timeline),
     ]:
-        sp = sub.add_parser(cmd_name, help=desc)
-        sp.add_argument("case", help="Case directory, .tar bundle, or artifact file")
-        sp.add_argument("--public-key", help="PEM Ed25519 public key")
+        sp = sub.add_parser(cmd_name)
+        sp.add_argument("case")
+        sp.add_argument("--public-key")
+        sp.add_argument("--allowlist")
         sp.set_defaults(func=fn)
 
-    df = sub.add_parser("diff", help="Compare baseline and current case directories")
+    df = sub.add_parser("diff")
     df.add_argument("baseline")
     df.add_argument("current")
     df.set_defaults(func=_cmd_diff)
 
-    rp = sub.add_parser("replay", help="Run deterministic offline Sigma/YARA replay")
+    rp = sub.add_parser("replay")
     rp.add_argument("case")
     rp.add_argument("--sigma-rules")
     rp.add_argument("--yara-rules")
     rp.add_argument("--public-key")
+    rp.add_argument("--allowlist")
     rp.add_argument("--output")
     rp.set_defaults(func=_cmd_replay)
 
-    tu = sub.add_parser("tui", help="Launch interactive 4-screen terminal UI")
-    tu.add_argument("case", help="Case directory, .tar bundle, or replay JSON report")
+    tu = sub.add_parser("tui")
+    tu.add_argument("case")
     tu.add_argument("--public-key")
+    tu.add_argument("--allowlist")
     tu.set_defaults(func=_cmd_tui)
 
-    rep = sub.add_parser("report", help="Generate sanitized text/JSON/Markdown/CSP-HTML report")
+    rep = sub.add_parser("report")
     rep.add_argument("case")
     rep.add_argument("--format", default="markdown", choices=["text", "json", "markdown", "html"])
     rep.add_argument("--redact-secrets", action="store_true")
     rep.add_argument("--public-key")
+    rep.add_argument("--allowlist")
     rep.add_argument("--output")
     rep.set_defaults(func=_cmd_report)
 
-    ex = sub.add_parser("export", help="Export findings to STIX 2.1, ATT&CK Navigator, or Plaso")
+    ex = sub.add_parser("export")
     ex.add_argument("case")
     ex.add_argument("--format", required=True, choices=["stix", "navigator", "plaso"])
     ex.add_argument("--public-key")
+    ex.add_argument("--allowlist")
     ex.add_argument("--output")
     ex.set_defaults(func=_cmd_export)
 
-    ct = sub.add_parser("certificate", help="Generate draft BSA Section 63 evidence certificate")
+    ct = sub.add_parser("certificate")
     ct.add_argument("case")
     ct.add_argument("--template", default="bsa-s63", choices=["bsa-s63"])
+    ct.add_argument("--format", default="markdown", choices=["markdown", "html"])
     ct.add_argument("--public-key")
+    ct.add_argument("--allowlist")
     ct.add_argument("--output")
     ct.set_defaults(func=_cmd_certificate)
 
-    dm = sub.add_parser("demo", help="[Pre-incident Lab] Run safe zero-mutation live end-to-end demo")
-    dm.add_argument("--keep", action="store_true", help="Keep demo case at /tmp/toolkit-demo for TUI/report inspection")
-    dm.add_argument("--output", help="Custom directory to store kept demo case (default: /tmp/toolkit-demo)")
+    dm = sub.add_parser("demo")
+    dm.add_argument("--keep", action="store_true")
+    dm.add_argument("--output")
     dm.set_defaults(func=_cmd_demo)
 
-    sub.add_parser("benchmark", help="[Pre-incident Lab] Run collector performance, ptrace & blind scoring").set_defaults(func=_cmd_benchmark)
+    sub.add_parser("benchmark").set_defaults(func=_cmd_benchmark)
 
-    lb = sub.add_parser("lab", help="[Pre-incident Lab] Manage disposable VM lab scripts & benchmarks")
+    lb = sub.add_parser("lab")
     lb_sub = lb.add_subparsers(dest="lab_cmd", required=True)
-    lb_sub.add_parser("status", help="List available lab scripts & ground truth").set_defaults(func=_cmd_lab_status)
-    lb_sub.add_parser("benchmark", help="Run lab benchmark suite").set_defaults(func=_cmd_benchmark)
-    lt = lb_sub.add_parser("run-tier", help="Run disposable VM attack setup tier (1-4)")
+    lb_sub.add_parser("status").set_defaults(func=_cmd_lab_status)
+    lb_sub.add_parser("benchmark").set_defaults(func=_cmd_benchmark)
+    lt = lb_sub.add_parser("run-tier")
     lt.add_argument("tier", choices=["1", "2", "3", "4"])
-    lt.add_argument("--confirm-lab-vm", action="store_true", help="Required safety flag confirming disposable VM")
+    lt.add_argument("--confirm-lab-vm", action="store_true")
     lt.add_argument("--cleanup", action="store_true")
     lt.set_defaults(func=_cmd_lab_tier)
 
@@ -705,10 +776,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if not raw_argv or raw_argv[0] in ("-h", "--help"):
+        _print_clean_help()
+        return 0
     parser = build_parser()
-    args = parser.parse_args(argv)
-    if not getattr(args, "command", None):
-        parser.print_help()
+    args = parser.parse_args(raw_argv)
+    if not getattr(args, "command", None) or getattr(args, "root_help", False):
+        _print_clean_help()
         return 0
     try:
         return int(args.func(args))

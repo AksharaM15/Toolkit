@@ -68,7 +68,7 @@ class TestUnifiedCliEndToEnd(unittest.TestCase):
             self.assertTrue((case_dir / "case.sqlite3").is_file())
 
             ver = subprocess.run(
-                [*CLI, "evidence", "verify", str(case_dir)],
+                [*CLI, "evidence", "verify", str(case_dir), "--json"],
                 capture_output=True,
                 text=True,
                 check=True,
@@ -77,6 +77,14 @@ class TestUnifiedCliEndToEnd(unittest.TestCase):
             self.assertTrue(ver_obj["tar_verification"]["signature_valid"])
             self.assertTrue(ver_obj["tar_verification"]["all_hashes_match"])
             self.assertTrue(ver_obj["custody_valid"])
+
+            ver_human = subprocess.run(
+                [*CLI, "verify", str(case_dir)],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("[VERIFIED]", ver_human.stdout)
 
             tri = subprocess.run(
                 [*CLI, "triage", str(case_dir)],

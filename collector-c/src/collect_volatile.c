@@ -203,6 +203,37 @@ static void parse_uid_status(int pid_fd, uid_t *uid_out, uid_t *euid_out) {
     free(buf);
 }
 
+static void inspect_proc_environ_flags(int pid_fd, bool *ld_preload_out, bool *hist_evasion_out) {
+    *ld_preload_out = false;
+    *hist_evasion_out = false;
+    bool atime_ok = false;
+    int efd = tk_open_readonly_safe(pid_fd, "environ", true, &atime_ok);
+    if (efd < 0) return;
+
+    uint8_t *ebuf = NULL;
+    ssize_t n = tk_read_all_fd(efd, &ebuf, 65536, true);
+    syscall(SYS_close, efd);
+    if (n <= 0 || !ebuf) {
+        free(ebuf);
+        return;
+    }
+
+    size_t pos = 0;
+    while (pos < (size_t)n) {
+        const char *kv = (const char *)(ebuf + pos);
+        size_t kvlen = strnlen(kv, (size_t)n - pos);
+        if (strncmp(kv, "LD_PRELOAD=", 11) == 0 && kv[11] != '\0') {
+            *ld_preload_out = true;
+        } else if (strcmp(kv, "HISTFILE=/dev/null") == 0 ||
+                   strcmp(kv, "HISTSIZE=0") == 0 ||
+                   strcmp(kv, "HISTFILESIZE=0") == 0) {
+            *hist_evasion_out = true;
+        }
+        pos += kvlen + 1;
+    }
+    free(ebuf);
+}
+
 static bool ends_with(const char *s, const char *suffix) {
     size_t sl = strlen(s), xl = strlen(suffix);
     return sl >= xl && strcmp(s + (sl - xl), suffix) == 0;
@@ -309,6 +340,9 @@ static int collect_single_pid(int proc_fd,
                                     strncmp(exe_path, "/dev/shm/", 9) == 0);
 
     int anon_rwx = (profile >= PROFILE_STANDARD) ? count_anon_rwx_maps(pid_fd) : 0;
+    bool env_ld_preload = false;
+    bool env_hist_evasion = false;
+    inspect_proc_environ_flags(pid_fd, &env_ld_preload, &env_hist_evasion);
 
     /* Recover deleted / memfd / tmp executables safely via /proc/<pid>/exe */
     char exe_sha256[65] = {0};
@@ -365,12 +399,15 @@ static int collect_single_pid(int proc_fd,
     tk_buf_appendf(procs_buf,
                    ",\"namespaces\":{\"mnt\":%llu,\"pid\":%llu,\"net\":%llu},"
                    "\"flags\":{\"exe_deleted\":%s,\"exe_memfd\":%s,\"exec_from_tmp_or_shm\":%s,"
-                   "\"anon_rwx_count\":%d,\"collector_self\":%s},\"consistency\":",
+                   "\"anon_rwx_count\":%d,\"env_ld_preload\":%s,\"env_hist_evasion\":%s,"
+                   "\"collector_self\":%s},\"consistency\":",
                    (unsigned long long)mnt_ns, (unsigned long long)pid_ns, (unsigned long long)net_ns,
                    exe_deleted ? "true" : "false",
                    exe_memfd ? "true" : "false",
                    exec_tmp_shm ? "true" : "false",
                    anon_rwx,
+                   env_ld_preload ? "true" : "false",
+                   env_hist_evasion ? "true" : "false",
                    is_self ? "true" : "false");
     tk_buf_append_json_str(procs_buf, consistency);
     tk_buf_append(procs_buf, "}\n", 2);
