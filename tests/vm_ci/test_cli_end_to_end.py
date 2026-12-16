@@ -56,6 +56,9 @@ class TestUnifiedCliEndToEnd(unittest.TestCase):
                 "AMBER",
                 "--output",
                 str(case_dir),
+                # CI temporary directories may share the root filesystem;
+                # this test explicitly exercises local case generation.
+                "--allow-same-dev",
             ]
             if os.geteuid() != 0:
                 collect_cmd.append("--seccomp-only")

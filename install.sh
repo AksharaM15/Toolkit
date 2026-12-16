@@ -14,7 +14,7 @@ if ! command -v python3 >/dev/null 2>&1; then
   exit 1
 fi
 
-if ! python3 -c "import cryptography" >/dev/null 2>&1; then
+if ! python3 -c "import cryptography, jcs" >/dev/null 2>&1; then
   echo "[*] Installing Python dependencies..."
   python3 -m pip install --user -e "$SCRIPT_DIR" || \
     python3 -m pip install --user --break-system-packages -e "$SCRIPT_DIR"

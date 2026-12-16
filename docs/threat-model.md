@@ -35,6 +35,6 @@ This document defines what `toolkit` defends against, how the collector and anal
    - Validates usernames/hostnames against leading `-` option injection and enforces `--` separator + `StrictHostKeyChecking=yes` + stream `max_bytes` cap.
 2. **Hostile Archive Defense (`detection/replay.py`):**
    - Never extracts `.tar` members to disk during replay.
-   - Rejects `..`, absolute paths, Windows drive prefixes, duplicate member paths, symlinks, >20,000 members, >32 MB single artifacts, and >256 MB total archive size.
+   - Rejects `..`, absolute paths, Windows drive prefixes, duplicate member paths, symlinks, >20,000 members, >32 MB single artifacts, and >512 MB total archive size.
 3. **Output Sanitization (`reporting/sanitize.py`):**
    - Strips ANSI terminal escape sequences and control characters before rendering CLI, TUI (`tui/app.py`), or Markdown reports so malicious process names/filenames cannot spoof terminal output.

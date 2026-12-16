@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+from pathlib import PurePosixPath
 from pathlib import Path
 from typing import Any
 
@@ -46,7 +47,7 @@ from reporting.report import render_html as render_visual_html  # noqa: E402
 from reporting.report import render_markdown  # noqa: E402
 from reporting.sanitize import terminal_safe  # noqa: E402
 from store.sqlite_store import EvidenceStore  # noqa: E402
-from transport.ssh_stream import stream_remote_collector  # noqa: E402
+from transport.ssh_stream import build_remote_collector_command, stream_remote_collector  # noqa: E402
 from tui import app as tui_app  # noqa: E402
 from tui.views import findings as findings_view  # noqa: E402
 from tui.views import process_tree as process_tree_view  # noqa: E402
@@ -133,6 +134,78 @@ def _sha256_file(path: Path) -> str:
                 break
             h.update(chunk)
     return h.hexdigest()
+
+
+def _extract_tar_safely(
+    tf: tarfile.TarFile,
+    destination: Path,
+    max_total_bytes: int = 512 * 1024 * 1024,
+) -> None:
+    """Extract regular files without relying on Python 3.12's tar filter API."""
+    max_members = 20_000
+    max_file_bytes = 32 * 1024 * 1024
+    destination.mkdir(parents=True, exist_ok=True)
+    root = destination.resolve()
+    seen: set[str] = set()
+    total_bytes = 0
+
+    for index, member in enumerate(tf, start=1):
+        if index > max_members:
+            raise ValueError(f"Archive exceeds member limit ({max_members})")
+        name = member.name
+        path = PurePosixPath(name)
+        if (
+            not name
+            or "\\" in name
+            or path.is_absolute()
+            or (len(path.parts) > 0 and path.parts[0].endswith(":"))
+            or any(part == ".." for part in path.parts)
+        ):
+            raise ValueError(f"Unsafe archive member path: {name!r}")
+        parts = tuple(part for part in path.parts if part not in ("", "."))
+        if not parts:
+            raise ValueError(f"Invalid archive member path: {name!r}")
+        normalized = "/".join(parts)
+        if normalized in seen:
+            raise ValueError(f"Duplicate archive member path: {normalized!r}")
+        seen.add(normalized)
+
+        if member.isdir():
+            continue
+        if not member.isfile():
+            raise ValueError(f"Unsupported archive member type: {name!r}")
+        if member.size < 0 or member.size > max_file_bytes:
+            raise ValueError(f"Archive member exceeds size limit: {name!r}")
+        total_bytes += member.size
+        if total_bytes > max_total_bytes:
+            raise ValueError(f"Archive exceeds total size limit ({max_total_bytes})")
+
+        parent = root
+        for part in parts[:-1]:
+            parent = parent / part
+            if parent.is_symlink() or (parent.exists() and not parent.is_dir()):
+                raise ValueError(f"Unsafe archive parent path: {parent}")
+            parent.mkdir(exist_ok=True)
+        target = parent / parts[-1]
+        if target.exists() or target.is_symlink():
+            raise FileExistsError(f"Archive extraction would overwrite: {target}")
+
+        source = tf.extractfile(member)
+        if source is None:
+            raise ValueError(f"Unable to read archive member: {name!r}")
+        written = 0
+        try:
+            with source, target.open("xb") as output:
+                while chunk := source.read(65536):
+                    written += len(chunk)
+                    if written > member.size or written > max_file_bytes:
+                        raise ValueError(f"Archive member exceeded declared size: {name!r}")
+                    output.write(chunk)
+            if written != member.size:
+                raise ValueError(f"Archive member size mismatch: {name!r}")
+        except Exception:
+            target.unlink(missing_ok=True)
+            raise
 
 
 def _load_profile(name: str) -> dict[str, Any]:
@@ -224,6 +297,8 @@ def _cmd_local_collect(args: argparse.Namespace) -> int:
     ]
     if args.seccomp_only:
         cmd.append("--seccomp-only")
+    if args.allow_same_dev:
+        cmd.append("--allow-same-dev")
 
     with open(raw_tar, "wb") as tf_out:
         res = subprocess.run(cmd, stdout=tf_out)
@@ -232,7 +307,7 @@ def _cmd_local_collect(args: argparse.Namespace) -> int:
         return res.returncode
 
     with tarfile.open(raw_tar, "r:*") as tf:
-        tf.extractall(artifacts_dir, filter="data")
+        _extract_tar_safely(tf, artifacts_dir)
 
     host_info = json.loads((artifacts_dir / "volatile" / "host_info.json").read_text(encoding="utf-8"))
     c_manifest = json.loads((out_dir / "collector_manifest.json").read_text(encoding="utf-8"))
@@ -320,9 +395,15 @@ def _cmd_local_collect(args: argparse.Namespace) -> int:
 def _cmd_remote_collect(args: argparse.Namespace) -> int:
     prof = _load_profile(args.profile)
     out_dir = Path(args.output).resolve()
+    if out_dir.exists() and (not out_dir.is_dir() or any(out_dir.iterdir())):
+        raise ValueError(f"Remote case output must be a new or empty directory: {out_dir}")
     out_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(out_dir, 0o700)
+    artifacts_dir = out_dir / "artifacts"
+    artifacts_dir.mkdir(mode=0o700)
     bundle_tar = out_dir / "bundle.tar"
     custody_path = out_dir / "custody.jsonl"
+    raw_tar = out_dir / "volatile_raw.tar"
 
     append_custody_event_jsonl(
         custody_path,
@@ -332,16 +413,21 @@ def _cmd_remote_collect(args: argparse.Namespace) -> int:
         details={"profile": args.profile},
     )
 
-    remote_cmd = (
-        f"{args.remote_bin} --profile {prof.get('collector_c_profile', 'quick')} "
-        f"--case-id {args.case_id} --examiner {json.dumps(args.examiner)} "
-        f"--authority {json.dumps(args.authority)} --tlp {args.tlp} --stdout"
+    max_bytes = int(prof.get("max_bytes", 536870912))
+    remote_cmd = build_remote_collector_command(
+        remote_bin=args.remote_bin,
+        profile=str(prof.get("collector_c_profile", "quick")),
+        case_id=args.case_id,
+        examiner=args.examiner,
+        authority=args.authority,
+        tlp=args.tlp,
+        max_bytes=max_bytes,
     )
     nbytes = stream_remote_collector(
         target=args.target,
         remote_command=remote_cmd,
-        output_tar_path=bundle_tar,
-        max_bytes=int(prof.get("max_bytes", 536870912)),
+        output_tar_path=raw_tar,
+        max_bytes=max_bytes,
         known_hosts_file=Path(args.known_hosts) if args.known_hosts else None,
         identity_file=Path(args.identity) if args.identity else None,
     )
@@ -352,7 +438,58 @@ def _cmd_remote_collect(args: argparse.Namespace) -> int:
         target_host=args.target,
         details={"bytes_written": nbytes, "bundle_tar": str(bundle_tar)},
     )
-    print(f"{_c('1;32', '[+] Remote bundle saved:')} {bundle_tar} ({nbytes} bytes)")
+    with tarfile.open(raw_tar, "r:*") as tf:
+        _extract_tar_safely(tf, artifacts_dir, max_total_bytes=max_bytes)
+
+    host_info = json.loads((artifacts_dir / "volatile" / "host_info.json").read_text(encoding="utf-8"))
+    collector_info = {
+        "name": "toolkit-collect-static",
+        "remote_path": args.remote_bin,
+        "collection_profile": args.profile,
+        "binary_sha256": None,
+        "binary_hash_status": "NOT_ATTESTED_BY_REMOTE_HOST",
+    }
+    bundle_id = f"remote-{args.case_id}-{str(host_info.get('boot_id', 'unknown'))[:8]}"
+    manifest = build_manifest(
+        source_dir=artifacts_dir,
+        case_id=args.case_id,
+        bundle_id=bundle_id,
+        host_info=host_info,
+        collector_info=collector_info,
+        provenance_info={
+            "examiner": args.examiner,
+            "legal_authority": args.authority,
+            "tlp": args.tlp,
+            "collection_mode": "remote-ssh",
+            "remote_target": args.target,
+            "remote_binary_hash": "NOT_VERIFIED",
+        },
+    )
+    build_deterministic_tar(artifacts_dir, bundle_tar)
+    manifest_path = out_dir / "manifest.json"
+    write_manifest(manifest, manifest_path)
+
+    priv_key = out_dir / "keys" / "ed25519_priv.pem"
+    pub_key = out_dir / "keys" / "ed25519_pub.pem"
+    generate_ed25519_keypair(priv_key, pub_key)
+    sig_path = out_dir / "manifest.sig"
+    signature = sign_manifest(manifest, priv_key, sig_path)
+    (artifacts_dir / "manifest.json").write_bytes(manifest_path.read_bytes())
+    (artifacts_dir / "manifest.sig").write_bytes(signature)
+
+    append_custody_event_jsonl(
+        custody_path,
+        actor="toolkit-cli",
+        event="REMOTE_CASE_PACKAGED",
+        target_host=host_info.get("hostname", args.target),
+        details={"artifact_count": len(manifest["artifacts"]), "remote_binary_hash_verified": False},
+    )
+    (artifacts_dir / "custody.jsonl").write_bytes(custody_path.read_bytes())
+    print(f"{_c('1;32', '[+] Remote case bundle ready:')} {out_dir} ({nbytes} streamed bytes)")
+    print(f"    Verify:  toolkit verify {out_dir}")
+    print(f"    Triage:  toolkit triage {out_dir}")
+    print(f"    Report:  toolkit report {out_dir} --format html --redact-secrets --output {out_dir / 'report.html'}")
+    print(f"    PubKey:  {pub_key}")
     return 0
 
 
@@ -380,6 +517,16 @@ def _resolve_public_key(case_path: Path, explicit_key: str | None) -> Path | Non
     return None
 
 
+def _verification_state(hashes_valid: bool | None, signature_valid: bool | None, custody_valid: bool | None) -> str:
+    """Only call a case verified when every integrity layer was checked and passed."""
+    checks = (hashes_valid, signature_valid, custody_valid)
+    if any(check is False for check in checks):
+        return "FAILED"
+    if all(check is True for check in checks):
+        return "VERIFIED"
+    return "INCOMPLETE"
+
+
 def _cmd_evidence_verify(args: argparse.Namespace) -> int:
     case_path = Path(args.case)
     if not case_path.exists():
@@ -395,31 +542,44 @@ def _cmd_evidence_verify(args: argparse.Namespace) -> int:
         sig_bytes = sig_path.read_bytes() if sig_path.is_file() else None
         tar_res = verify_tar_against_manifest(bundle_tar, manifest, sig_bytes, pub_key)
         cust_valid, cust_err = verify_custody_chain_jsonl(custody_path) if custody_path.is_file() else (None, [])
-        ok = bool(tar_res["all_hashes_match"]) and (tar_res["signature_valid"] in (True, None)) and (cust_valid in (True, None))
+        state = _verification_state(
+            bool(tar_res["all_hashes_match"]), tar_res["signature_valid"], cust_valid
+        )
         if getattr(args, "json", False):
-            out = {"tar_verification": tar_res, "custody_valid": cust_valid, "custody_errors": cust_err}
+            out = {
+                "verification_state": state,
+                "tar_verification": tar_res,
+                "custody_valid": cust_valid,
+                "custody_errors": cust_err,
+            }
             print(json.dumps(out, indent=2, sort_keys=True))
         else:
-            badge = _c("1;32", "[VERIFIED]") if ok else _c("1;31", "[FAILED]")
+            badge = _c("1;32", "[VERIFIED]") if state == "VERIFIED" else _c("1;33", "[INCOMPLETE]") if state == "INCOMPLETE" else _c("1;31", "[FAILED]")
             print(f"{badge} Bundle: {bundle_tar.name} ({len(manifest.get('artifacts', []))} artifacts)")
             print(f"  SHA-256 Hashes : {'PASS' if tar_res['all_hashes_match'] else 'FAIL'} (mismatches={len(tar_res['mismatches'])}, missing={len(tar_res['missing_in_tar'])}, extra={len(tar_res['extra_in_tar'])})")
             print(f"  Ed25519 Sig    : {'PASS' if tar_res['signature_valid'] is True else 'NOT CHECKED' if tar_res['signature_valid'] is None else 'FAIL'}")
             print(f"  Custody Chain  : {'PASS' if cust_valid is True else 'ABSENT' if cust_valid is None else 'FAIL'}")
-        return 0 if ok else 1
+        return 0 if state == "VERIFIED" else 1
 
     src = _resolve_case_source(case_path)
     report = replay_case(src, public_key_path=pub_key)
-    m_ok = report["integrity"]["manifest"].get("valid") in (True, None)
-    c_ok = report["integrity"]["custody"].get("valid") in (True, None)
+    manifest_integrity = report["integrity"]["manifest"]
+    signature_integrity = manifest_integrity.get("signature") or {}
+    custody_integrity = report["integrity"]["custody"]
+    state = _verification_state(
+        manifest_integrity.get("valid"),
+        signature_integrity.get("valid"),
+        custody_integrity.get("valid"),
+    )
     if getattr(args, "json", False):
-        print(json.dumps(report["integrity"], indent=2, sort_keys=True))
+        print(json.dumps({"verification_state": state, **report["integrity"]}, indent=2, sort_keys=True))
     else:
-        ok = m_ok and c_ok
-        print(f"{_c('1;32', '[VERIFIED]') if ok else _c('1;31', '[FAILED]')} Case: {case_path}")
+        badge = _c("1;32", "[VERIFIED]") if state == "VERIFIED" else _c("1;33", "[INCOMPLETE]") if state == "INCOMPLETE" else _c("1;31", "[FAILED]")
+        print(f"{badge} Case: {case_path}")
         print(f"  Manifest : {report['integrity']['manifest'].get('valid')}")
-        print(f"  Signature: {(report['integrity']['manifest'].get('signature') or {}).get('valid')}")
+        print(f"  Signature: {signature_integrity.get('valid')}")
         print(f"  Custody  : {report['integrity']['custody'].get('valid')}")
-    return 0 if (m_ok and c_ok) else 1
+    return 0 if state == "VERIFIED" else 1
 
 
 def _load_replay(args: argparse.Namespace) -> dict[str, Any]:
@@ -654,6 +814,7 @@ def _add_collect_args(sp: argparse.ArgumentParser) -> None:
     sp.add_argument("--authority", default="IR-2026-000")
     sp.add_argument("--tlp", default="AMBER", choices=["WHITE", "GREEN", "AMBER", "RED"])
     sp.add_argument("--seccomp-only", action="store_true", help="Fallback for unprivileged runs to read /proc/<pid>/exe")
+    sp.add_argument("--allow-same-dev", action="store_true", help="Allow collector metadata on the same filesystem as the host root (for controlled local testing)")
     sp.add_argument("--include-host-collectors", action="store_true", help="Also run persistence, logs, packages & stealth checks")
     sp.add_argument("--sign-key", help="PEM Ed25519 private key path (auto-generated if omitted)")
     sp.set_defaults(func=_cmd_local_collect)

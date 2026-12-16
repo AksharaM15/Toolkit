@@ -1,12 +1,43 @@
 from __future__ import annotations
 
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
 from typing import Callable
 
 HOST_PATTERN = re.compile(r"^[A-Za-z0-9._-]+$")
+REMOTE_BIN_PATTERN = re.compile(r"^(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+$")
+
+
+def build_remote_collector_command(
+    remote_bin: str,
+    profile: str,
+    case_id: str,
+    examiner: str,
+    authority: str,
+    tlp: str,
+    max_bytes: int | None = None,
+) -> str:
+    """Build a POSIX-shell-safe command for SSH's remote command interface."""
+    if not remote_bin or remote_bin.startswith("-") or not REMOTE_BIN_PATTERN.fullmatch(remote_bin):
+        raise ValueError("Remote collector must be a simple executable path without shell syntax")
+
+    argv = [
+        remote_bin,
+        "--profile", profile,
+        "--case-id", case_id,
+        "--examiner", examiner,
+        "--authority", authority,
+        "--tlp", tlp,
+        "--stdout",
+    ]
+    if max_bytes is not None:
+        if max_bytes <= 0:
+            raise ValueError("Remote collection byte limit must be positive")
+        argv.extend(["--max-bytes", str(max_bytes)])
+    return " ".join(shlex.quote(arg) for arg in argv)
 
 
 def validate_host(host: str) -> str:

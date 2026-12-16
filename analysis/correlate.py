@@ -49,7 +49,15 @@ def correlate_findings(
 
     if logs_and_files_data:
         for check in logs_and_files_data.get("file_metadata_checks", []):
-            anomalies = check.get("anomalies") or []
+            anomalies = list(check.get("anomalies") or [])
+            try:
+                mode = int(str(check.get("mode", "0")), 8)
+            except ValueError:
+                mode = 0
+            # A sticky, world-writable temporary directory is the standard safe
+            # shared-temp pattern; older cases may still record WORLD_WRITABLE.
+            if mode & 0o1000 and mode & 0o002:
+                anomalies = [anomaly for anomaly in anomalies if anomaly != "WORLD_WRITABLE"]
             if anomalies:
                 leads.append({
                     "severity": "MEDIUM",
@@ -59,7 +67,8 @@ def correlate_findings(
                 })
         for log in logs_and_files_data.get("logs", []):
             meta = log.get("meta") or {}
-            if meta.get("zero_byte_anomaly"):
+            expected_empty_kinds = {"lastlog", "wtmp", "btmp", "utmp_run", "utmp_var_run"}
+            if meta.get("zero_byte_anomaly") and log.get("kind") not in expected_empty_kinds:
                 leads.append({
                     "severity": "MEDIUM",
                     "type": "TRUNCATED_OR_ZERO_BYTE_LOG",

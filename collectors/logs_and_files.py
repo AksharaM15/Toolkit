@@ -177,7 +177,9 @@ def inspect_file_metadata(paths: list[str | Path], root_path: str | Path = "/") 
             anomalies.append("SUID_BIT")
         if mode & stat.S_ISGID:
             anomalies.append("SGID_BIT")
-        if mode & 0o002:
+        is_directory = stat.S_ISDIR(st.st_mode)
+        sticky_world_writable_dir = is_directory and bool(mode & stat.S_ISVTX)
+        if mode & 0o002 and not sticky_world_writable_dir:
             anomalies.append("WORLD_WRITABLE")
 
         findings.append({
@@ -255,6 +257,9 @@ def collect_logs_and_files(
         digest, nbytes, status, consistency, impact_level, meta = _hash_file_capped(p)
         if status == "MISSING" and kind == "rotated_log":
             continue
+        if kind in {"lastlog", "wtmp", "btmp", "utmp_run", "utmp_var_run"}:
+            meta["zero_byte_anomaly"] = False
+            meta["empty_may_be_expected"] = True
         log_records.append({
             "archive_target": "logs/auth_events.jsonl",
             "category": "logs",

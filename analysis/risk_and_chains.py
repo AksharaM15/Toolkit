@@ -16,6 +16,7 @@ _QUALITY_WEIGHT = {
     "RACED": 10,
     "UNVERIFIED": 6,
 }
+_SEVERITY_SCORE_CAP = {"CRITICAL": 100, "HIGH": 94, "MEDIUM": 64, "LOW": 34, "INFO": 19}
 
 
 def load_allowlist(allowlist_path: str | Path | None) -> dict[str, set[str]]:
@@ -126,10 +127,11 @@ def _read_case_artifacts(case_path: Path) -> dict[str, Any]:
 
 
 def compute_risk_score(severity: str, confidence: str, evidence_quality: str) -> int:
-    sev = _SEVERITY_WEIGHT.get(severity.upper(), 10)
+    normalized_severity = severity.upper()
+    sev = _SEVERITY_WEIGHT.get(normalized_severity, 10)
     conf = _CONFIDENCE_WEIGHT.get(confidence.upper(), 15)
     qual = _QUALITY_WEIGHT.get(evidence_quality.upper(), 10)
-    return max(1, min(100, sev + conf + qual))
+    return max(1, min(_SEVERITY_SCORE_CAP.get(normalized_severity, 64), sev + conf + qual))
 
 
 def _explain_finding(fid: str, item: dict[str, Any]) -> tuple[str, str]:
@@ -141,8 +143,8 @@ def _explain_finding(fid: str, item: dict[str, Any]) -> tuple[str, str]:
         )
     if "chain-evasion-implant" in low:
         return (
-            "Active anti-forensics or kernel/userland hiding combined with suspicious payload activity.",
-            "Do not trust host tools; inspect recovered binary and cross-view discrepancies offline.",
+            "Independent evasion evidence and suspicious executable activity were found together.",
+            "Review the named process and corroborating evidence before treating this as a compromise.",
         )
     if "chain-auth-privesc" in low:
         return (
@@ -247,7 +249,8 @@ def build_attack_chains(
             },
         })
 
-    # Chain 3: Evasion (tampered crossview / history evasion / log wipe) + implant
+    # Chain 3 requires independent evasion and executable evidence. A zero-byte
+    # log or an unrelated finding alone is too weak to establish an attack chain.
     tampered_cv = [c for c in extra.get("crossview", []) if c.get("status") == "OBSERVATION_TAMPERED"]
     evasive_procs = [
         p for p in non_self
@@ -255,8 +258,25 @@ def build_attack_chains(
     ]
     zero_logs = [l for l in extra.get("log_items", []) if (l.get("meta") or {}).get("zero_byte_anomaly")]
     stealth_evasion = [s for s in extra.get("stealth_items", []) if s.get("category") in ("shell_history", "webshell", "dns_hijack")]
-    if (tampered_cv or zero_logs or evasive_procs or stealth_evasion) and (susp_procs or findings):
-        lead_proc = high_sig_procs[0] if high_sig_procs else (evasive_procs[0] if evasive_procs else (susp_procs[0] if susp_procs else None))
+    implant_procs = [
+        p for p in non_self
+        if (p.get("flags") or {}).get("exe_deleted")
+        or (p.get("flags") or {}).get("exe_memfd")
+        or (p.get("flags") or {}).get("exec_from_tmp_or_shm")
+        or int((p.get("flags") or {}).get("anon_rwx_count") or 0) > 0
+    ]
+    implant_pids = {p.get("pid") for p in implant_procs}
+    independent_evasive_procs = [p for p in evasive_procs if p.get("pid") not in implant_pids]
+    malware_findings = [
+        finding for finding in findings
+        if str(finding.get("type", "")).upper() in {"YARA_DETECTION", "PACKAGE_HASH_MISMATCH"}
+        or "YARA" in str(finding.get("id", "")).upper()
+    ]
+    corroborated_evasion = bool(
+        tampered_cv or stealth_evasion or independent_evasive_procs or malware_findings
+    )
+    if implant_procs and corroborated_evasion:
+        lead_proc = implant_procs[0]
         lead_target = (
             f"pid={lead_proc.get('pid')} ({lead_proc.get('exe_path') or lead_proc.get('comm')})"
             if lead_proc else (stealth_evasion[0].get("path") if stealth_evasion else "volatile/processes.jsonl")
@@ -271,7 +291,7 @@ def build_attack_chains(
             "path": lead_target,
             "details": {
                 "tampered_domains": [c.get("domain") for c in tampered_cv],
-                "evasive_pids": [p["pid"] for p in evasive_procs[:5]],
+                "evasive_pids": [p["pid"] for p in (evasive_procs + independent_evasive_procs)[:5]],
                 "zero_byte_logs": [l.get("path") for l in zero_logs[:3]],
                 "stealth_hits": len(stealth_evasion),
             },

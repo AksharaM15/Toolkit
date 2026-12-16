@@ -44,6 +44,7 @@ sign_manifest = _SIGNING.sign_manifest
 verify_tar_against_manifest = _SIGNING.verify_tar_against_manifest
 
 from detection.replay import replay_case  # noqa: E402
+from cli import _extract_tar_safely  # noqa: E402
 
 COLLECTOR_STATIC = REPO_ROOT / "collector-c" / "bin" / "toolkit-collect-static"
 PTRACE_AUDITOR = REPO_ROOT / "collector-c" / "bin" / "ptrace_write_audit"
@@ -84,6 +85,8 @@ class TestMember1Collector(unittest.TestCase):
             capture_output=True,
             text=True,
         )
+        if audit.returncode != 0 and "Operation not permitted" in audit.stderr:
+            self.skipTest("host kernel policy does not permit ptrace auditing")
         self.assertEqual(audit.returncode, 0, f"stdout={audit.stdout}\nstderr={audit.stderr}")
         report = json.loads(audit.stdout.strip())
         self.assertEqual(report["child_exit"], 0)
@@ -121,6 +124,7 @@ class TestMember1Collector(unittest.TestCase):
                     "--stdout",
                     "--manifest-out",
                     str(manifest_path),
+                    "--allow-same-dev",
                 ]
                 if os.geteuid() != 0:
                     cmd.append("--seccomp-only")
@@ -228,15 +232,17 @@ class TestMember1Collector(unittest.TestCase):
 
             with tarfile.open(tar_path, "r:*") as tf:
                 names = set(tf.getnames())
-                self.assertEqual(
-                    names,
-                    {
-                        "crossview/checks.jsonl",
-                        "ledger/impact_ledger.jsonl",
-                        "volatile/host_info.json",
-                        "volatile/processes.jsonl",
-                        "volatile/sockets.jsonl",
-                    },
+                expected = {
+                    "crossview/checks.jsonl",
+                    "ledger/impact_ledger.jsonl",
+                    "volatile/host_info.json",
+                    "volatile/processes.jsonl",
+                    "volatile/sockets.jsonl",
+                }
+                self.assertTrue(expected.issubset(names), f"missing={expected - names}")
+                self.assertTrue(
+                    all(name.startswith("recovered/pid_") and name.endswith("_exe.bin") for name in names - expected),
+                    f"unexpected tar members: {names - expected}",
                 )
                 host_info = json.loads(tf.extractfile("volatile/host_info.json").read())
                 self.assertEqual(host_info["schema_version"], "1.0.0")
@@ -283,6 +289,7 @@ class TestMember1Collector(unittest.TestCase):
                     "--stdout",
                     "--manifest-out",
                     str(manifest_path),
+                    "--allow-same-dev",
                 ]
                 if os.geteuid() != 0:
                     cmd.append("--seccomp-only")
@@ -292,7 +299,7 @@ class TestMember1Collector(unittest.TestCase):
                 case_dir = td / "case"
                 case_dir.mkdir()
                 with tarfile.open(tar_path, "r:*") as tf:
-                    tf.extractall(case_dir, filter="data")
+                    _extract_tar_safely(tf, case_dir)
 
                 manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
                 priv = td / "priv.pem"

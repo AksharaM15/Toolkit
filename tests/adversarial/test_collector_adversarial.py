@@ -56,6 +56,11 @@ class TestCollectorAdversarial(unittest.TestCase):
                         "--profile",
                         "quick",
                         "--seccomp-only",
+                        # GitHub-hosted runners place the temporary directory
+                        # on the same device as the collected host. This test
+                        # is about sandbox metadata, so explicitly allow that
+                        # test-only output placement.
+                        "--allow-same-dev",
                         "--stdout",
                         "--manifest-out",
                         str(manifest_path),

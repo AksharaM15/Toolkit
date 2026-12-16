@@ -1,5 +1,7 @@
 import hashlib
 import json
+import os
+import stat
 import tarfile
 from pathlib import Path
 from typing import Any
@@ -32,7 +34,19 @@ def generate_ed25519_keypair(priv_key_path: Path, pub_key_path: Path) -> None:
         format=serialization.PublicFormat.SubjectPublicKeyInfo,
     )
 
-    priv_key_path.write_bytes(priv_pem)
+    private_fd = os.open(
+        priv_key_path,
+        os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0),
+        stat.S_IRUSR | stat.S_IWUSR,
+    )
+    try:
+        os.fchmod(private_fd, stat.S_IRUSR | stat.S_IWUSR)
+        with os.fdopen(private_fd, "wb") as private_file:
+            private_fd = -1
+            private_file.write(priv_pem)
+    finally:
+        if private_fd >= 0:
+            os.close(private_fd)
     pub_key_path.write_bytes(pub_pem)
 
 

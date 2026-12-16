@@ -12,14 +12,45 @@ from pathlib import Path
 from collectors.logs_and_files import collect_logs_and_files
 from collectors.packages import collect_packages
 from collectors.persistence import collect_persistence
+from cli import _verification_state
 from evidence.custody import (
     append_custody_event_jsonl,
     verify_custody_chain_jsonl,
 )
-from transport.ssh_stream import parse_ssh_target, validate_host
+from evidence.signing import generate_ed25519_keypair
+from evidence.manifest import canonicalize_manifest_bytes, jcs
+from transport.ssh_stream import (
+    build_remote_collector_command,
+    parse_ssh_target,
+    validate_host,
+)
 
 
 class TestEvidenceIntegrity(unittest.TestCase):
+    def test_jcs_dependency_uses_rfc8785_number_formatting(self) -> None:
+        if jcs is None:
+            self.skipTest("jcs dependency is installed by the supported project installer")
+        self.assertEqual(canonicalize_manifest_bytes({"n": 1e-6}), b'{"n":0.000001}')
+
+    def test_verification_requires_every_integrity_layer(self) -> None:
+        self.assertEqual(_verification_state(True, True, True), "VERIFIED")
+        self.assertEqual(_verification_state(True, None, True), "INCOMPLETE")
+        self.assertEqual(_verification_state(True, True, None), "INCOMPLETE")
+        self.assertEqual(_verification_state(True, False, True), "FAILED")
+        self.assertEqual(_verification_state(False, None, None), "FAILED")
+
+    def test_generated_private_key_is_owner_only_even_with_permissive_umask(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            priv = Path(tmpdir) / "keys" / "private.pem"
+            pub = Path(tmpdir) / "keys" / "public.pem"
+            previous_umask = os.umask(0o022)
+            try:
+                generate_ed25519_keypair(priv, pub)
+            finally:
+                os.umask(previous_umask)
+
+            self.assertEqual(stat.S_IMODE(priv.stat().st_mode), 0o600)
+
     def test_custody_chain_valid_and_tamper_detection(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             custody_file = Path(tmpdir) / "custody.jsonl"
@@ -71,6 +102,19 @@ class TestEvidenceIntegrity(unittest.TestCase):
             with self.assertRaises(ValueError):
                 parse_ssh_target(bad_target)
 
+    def test_remote_command_quotes_values_and_rejects_shell_syntax_in_binary(self) -> None:
+        import shlex
+
+        injected = "$(touch /tmp/should-not-run); `id`"
+        command = build_remote_collector_command(
+            "toolkit-collect-static", "quick", "case-1", injected, "IR-1", "AMBER"
+        )
+        argv = shlex.split(command)
+        self.assertEqual(argv[0], "toolkit-collect-static")
+        self.assertEqual(argv[argv.index("--examiner") + 1], injected)
+        with self.assertRaises(ValueError):
+            build_remote_collector_command("toolkit;id", "quick", "case-1", "x", "y", "AMBER")
+
     def test_collectors_schema_and_symlink_safety(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
@@ -89,6 +133,14 @@ class TestEvidenceIntegrity(unittest.TestCase):
 
             # Create a zero-byte auth.log to flag ZERO_BYTE_LOG
             (root / "var/log/auth.log").write_bytes(b"")
+            (root / "var/log/lastlog").write_bytes(b"")
+            for rel in ("tmp", "var/tmp", "dev/shm"):
+                directory = root / rel
+                directory.mkdir(parents=True, exist_ok=True)
+                directory.chmod(0o1777)
+            public_dir = root / "public"
+            public_dir.mkdir()
+            public_dir.chmod(0o777)
 
             # Create minimal dpkg status file
             (root / "var/lib/dpkg/status").write_text(
@@ -105,9 +157,17 @@ class TestEvidenceIntegrity(unittest.TestCase):
             self.assertEqual(symlink_records[0]["status"], "SYMLINK_SKIPPED")
             self.assertFalse(stat.S_ISREG(os.lstat(symlink_job).st_mode))
 
-            logs = collect_logs_and_files(root)
+            logs = collect_logs_and_files(root, extra_watch_paths=[public_dir])
             self.assertEqual(logs["schema_version"], "1.0.0")
             self.assertEqual(logs["summary"]["zero_byte_logs"], 1)
+            lastlog = next(item for item in logs["logs"] if item["kind"] == "lastlog")
+            self.assertFalse(lastlog["meta"]["zero_byte_anomaly"])
+            self.assertTrue(lastlog["meta"]["empty_may_be_expected"])
+            for check in logs["file_metadata_checks"]:
+                if check["path"] in {str(root / "tmp"), str(root / "var/tmp"), str(root / "dev/shm")}:
+                    self.assertNotIn("WORLD_WRITABLE", check["anomalies"])
+            public_check = next(check for check in logs["file_metadata_checks"] if check["path"] == str(public_dir))
+            self.assertIn("WORLD_WRITABLE", public_check["anomalies"])
 
             pkgs = collect_packages(root, verify_dpkg_hashes=False)
             self.assertEqual(pkgs["schema_version"], "1.0.0")
