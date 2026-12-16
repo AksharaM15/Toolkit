@@ -16,6 +16,7 @@ from evidence.custody import (
     append_custody_event_jsonl,
     verify_custody_chain_jsonl,
 )
+from evidence.signing import generate_ed25519_keypair
 from transport.ssh_stream import (
     build_remote_collector_command,
     parse_ssh_target,
@@ -24,6 +25,18 @@ from transport.ssh_stream import (
 
 
 class TestEvidenceIntegrity(unittest.TestCase):
+    def test_generated_private_key_is_owner_only_even_with_permissive_umask(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            priv = Path(tmpdir) / "keys" / "private.pem"
+            pub = Path(tmpdir) / "keys" / "public.pem"
+            previous_umask = os.umask(0o022)
+            try:
+                generate_ed25519_keypair(priv, pub)
+            finally:
+                os.umask(previous_umask)
+
+            self.assertEqual(stat.S_IMODE(priv.stat().st_mode), 0o600)
+
     def test_custody_chain_valid_and_tamper_detection(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             custody_file = Path(tmpdir) / "custody.jsonl"
