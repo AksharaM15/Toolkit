@@ -1,0 +1,20 @@
+{
+  "collector": "persistence",
+  "schema_version": "1.0.0",
+  "collected_at_utc": "2026-01-01T00:00:00Z",
+  "items": [
+    {
+      "archive_target": "persistence/cron_all.jsonl",
+      "category": "persistence",
+      "kind": "cron_d",
+      "path": "/etc/cron.d/member3_review_fixture",
+      "status": "OK",
+      "consistency": "CONSISTENT",
+      "impact_level": "MINIMIZED_IMPACT",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "suspicious": true,
+      "stat": {},
+      "content": "# inert synthetic test text: /tmp/member3_fixture_marker"
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+{"schema_version":"1.0.0","domain":"processes","view_a_name":"synthetic_view_a","view_b_name":"synthetic_view_b","view_a_count":1,"view_b_count":1,"status":"CONSISTENT","consistency":"CONSISTENT","unavailable_reason":null,"discrepancies":[]}

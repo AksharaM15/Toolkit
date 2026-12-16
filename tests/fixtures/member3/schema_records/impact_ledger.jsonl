@@ -1,0 +1,1 @@
+{"schema_version":"1.0.0","seq":1,"timestamp_utc":"2026-01-01T00:00:00Z","collector_module":"synthetic_fixture","target":"fixture-only","syscalls_used":[],"atime_preserved":true,"fadvise_dontneed":false,"impact_level":"MINIMIZED_IMPACT","fallback_reason":null,"collector_activity":{"tag":"NONE","collector_pid":1}}
