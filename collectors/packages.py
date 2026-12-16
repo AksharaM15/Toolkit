@@ -21,27 +21,33 @@ def _safe_lstat(path: Path) -> os.stat_result | None:
         return None
 
 
-def _sha256_regular_file(path: Path, max_bytes: int = 128 * 1024 * 1024) -> tuple[str | None, str]:
+def _sha256_regular_file(
+    path: Path, max_bytes: int = 128 * 1024 * 1024
+) -> tuple[str | None, str, str, str]:
+    """Return (sha256_hex, status, consistency, impact_level)."""
     st = _safe_lstat(path)
     if st is None:
-        return None, "MISSING"
+        return None, "MISSING", "UNVERIFIED", "MINIMIZED_IMPACT"
     if stat.S_ISLNK(st.st_mode):
-        return None, "SYMLINK_SKIPPED"
+        return None, "SYMLINK_SKIPPED", "UNVERIFIED", "DOCUMENTED_IMPACT"
     if not stat.S_ISREG(st.st_mode):
-        return None, "NON_REGULAR_SKIPPED"
+        return None, "NON_REGULAR_SKIPPED", "UNVERIFIED", "DOCUMENTED_IMPACT"
     if st.st_size > max_bytes:
-        return None, "SIZE_CAP_EXCEEDED"
+        return None, "SIZE_CAP_EXCEEDED", "PARTIAL", "DOCUMENTED_IMPACT"
 
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     noatime = getattr(os, "O_NOATIME", 0)
     fd: int | None = None
     h = hashlib.sha256()
     total = 0
+    impact_level = "MINIMIZED_IMPACT"
     try:
         try:
             fd = os.open(path, flags | noatime)
         except OSError:
             fd = os.open(path, flags)
+            impact_level = "DOCUMENTED_IMPACT"
+
         with os.fdopen(fd, "rb") as f:
             fd = None
             while True:
@@ -50,13 +56,13 @@ def _sha256_regular_file(path: Path, max_bytes: int = 128 * 1024 * 1024) -> tupl
                     break
                 total += len(chunk)
                 if total > max_bytes:
-                    return None, "SIZE_CAP_EXCEEDED"
+                    return None, "SIZE_CAP_EXCEEDED", "PARTIAL", "DOCUMENTED_IMPACT"
                 h.update(chunk)
-        return h.hexdigest(), "OK"
+        return h.hexdigest(), "OK", "CONSISTENT", impact_level
     except PermissionError:
-        return None, "PERMISSION_DENIED"
+        return None, "PERMISSION_DENIED", "PARTIAL", "DOCUMENTED_IMPACT"
     except OSError as exc:
-        return None, f"ERROR:{exc.errno or exc}"
+        return None, f"ERROR:{exc.errno or exc}", "UNVERIFIED", "UNSUPPORTED"
     finally:
         if fd is not None:
             try:
@@ -89,7 +95,9 @@ def _parse_dpkg_status(status_path: Path) -> list[dict[str, str]]:
     return packages
 
 
-def _verify_dpkg_md5sums(root: Path, info_dir: Path, verify_limit: int = 2000) -> list[dict[str, Any]]:
+def _verify_dpkg_md5sums(
+    root: Path, info_dir: Path, verify_limit: int = 2000
+) -> list[dict[str, Any]]:
     mismatches: list[dict[str, Any]] = []
     if not info_dir.is_dir():
         return mismatches
@@ -127,8 +135,12 @@ def _verify_dpkg_md5sums(root: Path, info_dir: Path, verify_limit: int = 2000) -
                         actual_md5 = h_md5.hexdigest().lower()
                         if actual_md5 != expected_md5:
                             mismatches.append({
+                                "archive_target": "packages/pkg_integrity.jsonl",
                                 "package": pkg_name,
                                 "path": str(target),
+                                "status": "MISMATCH",
+                                "consistency": "CONSISTENT",
+                                "impact_level": "MINIMIZED_IMPACT",
                                 "expected_md5": expected_md5,
                                 "actual_md5": actual_md5,
                             })
@@ -137,8 +149,10 @@ def _verify_dpkg_md5sums(root: Path, info_dir: Path, verify_limit: int = 2000) -
     return mismatches
 
 
-def collect_packages(root_path: str | Path = "/", verify_dpkg_hashes: bool = True) -> dict[str, Any]:
-    """Collect package database state and integrity checks for dpkg (Debian/Ubuntu) and rpm (RHEL/Rocky)."""
+def collect_packages(
+    root_path: str | Path = "/", verify_dpkg_hashes: bool = True
+) -> dict[str, Any]:
+    """Collect package database state and integrity checks for dpkg and rpm."""
     root = Path(root_path)
     dpkg_status = root / "var/lib/dpkg/status"
     dpkg_info = root / "var/lib/dpkg/info"
@@ -154,19 +168,26 @@ def collect_packages(root_path: str | Path = "/", verify_dpkg_hashes: bool = Tru
         ("rpm_sqlite", rpm_sqlite),
         ("rpm_bdb", rpm_bdb),
     ]:
-        digest, status = _sha256_regular_file(db_path)
+        digest, status, consistency, impact_level = _sha256_regular_file(db_path)
         if status != "MISSING":
             db_records.append({
+                "archive_target": "packages/pkg_integrity.jsonl",
                 "kind": db_kind,
                 "path": str(db_path),
                 "status": status,
+                "consistency": consistency,
+                "impact_level": impact_level,
                 "sha256": digest,
             })
 
     return {
         "collector": "packages",
+        "schema_version": "1.0.0",
         "collected_at_utc": _utc_now_iso(),
         "root_path": str(root),
+        "outputs": {
+            "packages/pkg_integrity.jsonl": db_records + dpkg_mismatches,
+        },
         "summary": {
             "package_databases_found": len(db_records),
             "dpkg_packages_parsed": len(dpkg_pkgs),
