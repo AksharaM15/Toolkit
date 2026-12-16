@@ -297,6 +297,8 @@ def _cmd_local_collect(args: argparse.Namespace) -> int:
     ]
     if args.seccomp_only:
         cmd.append("--seccomp-only")
+    if args.allow_same_dev:
+        cmd.append("--allow-same-dev")
 
     with open(raw_tar, "wb") as tf_out:
         res = subprocess.run(cmd, stdout=tf_out)
@@ -812,6 +814,7 @@ def _add_collect_args(sp: argparse.ArgumentParser) -> None:
     sp.add_argument("--authority", default="IR-2026-000")
     sp.add_argument("--tlp", default="AMBER", choices=["WHITE", "GREEN", "AMBER", "RED"])
     sp.add_argument("--seccomp-only", action="store_true", help="Fallback for unprivileged runs to read /proc/<pid>/exe")
+    sp.add_argument("--allow-same-dev", action="store_true", help="Allow collector metadata on the same filesystem as the host root (for controlled local testing)")
     sp.add_argument("--include-host-collectors", action="store_true", help="Also run persistence, logs, packages & stealth checks")
     sp.add_argument("--sign-key", help="PEM Ed25519 private key path (auto-generated if omitted)")
     sp.set_defaults(func=_cmd_local_collect)
