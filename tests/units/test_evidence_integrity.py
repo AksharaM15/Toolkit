@@ -16,7 +16,11 @@ from evidence.custody import (
     append_custody_event_jsonl,
     verify_custody_chain_jsonl,
 )
-from transport.ssh_stream import parse_ssh_target, validate_host
+from transport.ssh_stream import (
+    build_remote_collector_command,
+    parse_ssh_target,
+    validate_host,
+)
 
 
 class TestEvidenceIntegrity(unittest.TestCase):
@@ -70,6 +74,19 @@ class TestEvidenceIntegrity(unittest.TestCase):
         for bad_target in ["@host", "-user@host", "user@-host"]:
             with self.assertRaises(ValueError):
                 parse_ssh_target(bad_target)
+
+    def test_remote_command_quotes_values_and_rejects_shell_syntax_in_binary(self) -> None:
+        import shlex
+
+        injected = "$(touch /tmp/should-not-run); `id`"
+        command = build_remote_collector_command(
+            "toolkit-collect-static", "quick", "case-1", injected, "IR-1", "AMBER"
+        )
+        argv = shlex.split(command)
+        self.assertEqual(argv[0], "toolkit-collect-static")
+        self.assertEqual(argv[argv.index("--examiner") + 1], injected)
+        with self.assertRaises(ValueError):
+            build_remote_collector_command("toolkit;id", "quick", "case-1", "x", "y", "AMBER")
 
     def test_collectors_schema_and_symlink_safety(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

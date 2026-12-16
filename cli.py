@@ -46,7 +46,7 @@ from reporting.report import render_html as render_visual_html  # noqa: E402
 from reporting.report import render_markdown  # noqa: E402
 from reporting.sanitize import terminal_safe  # noqa: E402
 from store.sqlite_store import EvidenceStore  # noqa: E402
-from transport.ssh_stream import stream_remote_collector  # noqa: E402
+from transport.ssh_stream import build_remote_collector_command, stream_remote_collector  # noqa: E402
 from tui import app as tui_app  # noqa: E402
 from tui.views import findings as findings_view  # noqa: E402
 from tui.views import process_tree as process_tree_view  # noqa: E402
@@ -332,10 +332,13 @@ def _cmd_remote_collect(args: argparse.Namespace) -> int:
         details={"profile": args.profile},
     )
 
-    remote_cmd = (
-        f"{args.remote_bin} --profile {prof.get('collector_c_profile', 'quick')} "
-        f"--case-id {args.case_id} --examiner {json.dumps(args.examiner)} "
-        f"--authority {json.dumps(args.authority)} --tlp {args.tlp} --stdout"
+    remote_cmd = build_remote_collector_command(
+        remote_bin=args.remote_bin,
+        profile=str(prof.get("collector_c_profile", "quick")),
+        case_id=args.case_id,
+        examiner=args.examiner,
+        authority=args.authority,
+        tlp=args.tlp,
     )
     nbytes = stream_remote_collector(
         target=args.target,
