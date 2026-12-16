@@ -44,6 +44,7 @@ sign_manifest = _SIGNING.sign_manifest
 verify_tar_against_manifest = _SIGNING.verify_tar_against_manifest
 
 from detection.replay import replay_case  # noqa: E402
+from cli import _extract_tar_safely  # noqa: E402
 
 COLLECTOR_STATIC = REPO_ROOT / "collector-c" / "bin" / "toolkit-collect-static"
 PTRACE_AUDITOR = REPO_ROOT / "collector-c" / "bin" / "ptrace_write_audit"
@@ -292,7 +293,7 @@ class TestMember1Collector(unittest.TestCase):
                 case_dir = td / "case"
                 case_dir.mkdir()
                 with tarfile.open(tar_path, "r:*") as tf:
-                    tf.extractall(case_dir, filter="data")
+                    _extract_tar_safely(tf, case_dir)
 
                 manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
                 priv = td / "priv.pem"

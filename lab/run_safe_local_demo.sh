@@ -113,6 +113,7 @@ sys.path.insert(0, str(repo))
 
 from evidence.custody import append_custody_event_jsonl  # noqa: E402
 from evidence.signing import generate_ed25519_keypair, sign_manifest, verify_tar_against_manifest  # noqa: E402
+from cli import _extract_tar_safely  # noqa: E402
 
 manifest_path = demo / "collector_manifest.json"
 raw_tar = demo / "bundle.tar"
@@ -130,7 +131,7 @@ assert verify["signature_valid"] and verify["all_hashes_match"]
 artifacts_dir = demo / "artifacts"
 artifacts_dir.mkdir()
 with tarfile.open(raw_tar, "r:*") as tf:
-    tf.extractall(artifacts_dir, filter="data")
+    _extract_tar_safely(tf, artifacts_dir)
 
 (demo / "manifest.json").write_bytes(manifest_path.read_bytes())
 (artifacts_dir / "manifest.json").write_bytes(manifest_path.read_bytes())
