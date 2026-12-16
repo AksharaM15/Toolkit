@@ -1,0 +1,10 @@
+{
+  "name": "full",
+  "description": "Full pid_max cross-view scan, deep persistence, logs, and package DB verification",
+  "collector_c_profile": "full",
+  "collect_persistence": true,
+  "collect_logs": true,
+  "collect_packages": true,
+  "verify_dpkg_hashes": true,
+  "max_bytes": 536870912
+}

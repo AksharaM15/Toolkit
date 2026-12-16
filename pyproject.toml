@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "toolkit"
+version = "0.2.0"
+description = "Read-only, kernel-sandboxed Linux host forensics collector and deterministic offline triage toolkit"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "cryptography>=42.0",
+]
+
+[project.scripts]
+toolkit = "cli:main"
+
+[tool.setuptools]
+py-modules = ["cli"]
+packages = [
+    "analysis",
+    "collectors",
+    "detection",
+    "evidence",
+    "exports",
+    "reporting",
+    "store",
+    "transport",
+    "tui",
+    "tui.views",
+]

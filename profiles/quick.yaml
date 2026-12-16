@@ -1,0 +1,10 @@
+{
+  "name": "quick",
+  "description": "Fast volatile & cross-view triage (~200 ms, minimal target footprint)",
+  "collector_c_profile": "quick",
+  "collect_persistence": false,
+  "collect_logs": false,
+  "collect_packages": false,
+  "verify_dpkg_hashes": false,
+  "max_bytes": 67108864
+}

@@ -1,0 +1,597 @@
+#!/usr/bin/env python3
+"""Unified CLI for the Linux Host Forensics & Triage Toolkit (`toolkit`)."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import html
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from analysis.diff import diff_snapshots  # noqa: E402
+from collectors import collect_logs_and_files, collect_packages, collect_persistence  # noqa: E402
+from detection.replay import DEFAULT_SIGMA_RULES, DEFAULT_YARA_RULES, replay_case  # noqa: E402
+from evidence import (  # noqa: E402
+    append_custody_event_jsonl,
+    build_deterministic_tar,
+    build_manifest,
+    generate_ed25519_keypair,
+    sign_manifest,
+    verify_custody_chain_jsonl,
+    verify_tar_against_manifest,
+    write_manifest,
+)
+from exports.bsa_s63 import render_bsa_s63_certificate  # noqa: E402
+from exports.navigator_export import build_navigator_layer  # noqa: E402
+from exports.plaso_export import export_jsonl as export_plaso_jsonl  # noqa: E402
+from exports.stix_export import build_stix_bundle  # noqa: E402
+from reporting.report import render_markdown  # noqa: E402
+from reporting.sanitize import terminal_safe  # noqa: E402
+from store.sqlite_store import EvidenceStore  # noqa: E402
+from transport.ssh_stream import stream_remote_collector  # noqa: E402
+from tui import app as tui_app  # noqa: E402
+from tui.views import findings as findings_view  # noqa: E402
+from tui.views import process_tree as process_tree_view  # noqa: E402
+from tui.views import triage as triage_view  # noqa: E402
+
+TOOLKIT_VERSION = "0.2.0"
+COLLECTOR_BIN = REPO_ROOT / "collector-c" / "bin" / "toolkit-collect-static"
+PROFILES_DIR = REPO_ROOT / "profiles"
+
+_SECRET_RE = re.compile(
+    r"(?i)(password|passwd|secret|token|api[_-]?key|authorization)\s*[:=]\s*\S+"
+)
+_PEM_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]+PRIVATE KEY-----.*?-----END [A-Z0-9 ]+PRIVATE KEY-----",
+    re.DOTALL,
+)
+
+
+def _redact_text(text: str) -> str:
+    text = _PEM_RE.sub("[REDACTED_PRIVATE_KEY]", text)
+    return _SECRET_RE.sub(lambda m: f"{m.group(1)}=[REDACTED]", text)
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _load_profile(name: str) -> dict[str, Any]:
+    path = PROFILES_DIR / f"{name}.yaml"
+    if not path.is_file():
+        raise FileNotFoundError(f"Profile not found: {name} ({path})")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _render_html_report(report: dict[str, Any], redact: bool) -> str:
+    md_body = render_markdown(report)
+    if redact:
+        md_body = _redact_text(md_body)
+    escaped = html.escape(md_body, quote=True)
+    case_id = html.escape(terminal_safe(report.get("case_id", "unknown")), quote=True)
+    return (
+        "<!DOCTYPE html>\n"
+        "<html lang=\"en\">\n"
+        "<head>\n"
+        "  <meta charset=\"utf-8\">\n"
+        "  <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'\">\n"
+        f"  <title>Toolkit Report - {case_id}</title>\n"
+        "</head>\n"
+        "<body>\n"
+        f"<pre>{escaped}</pre>\n"
+        "</body>\n"
+        "</html>\n"
+    )
+
+
+def _cmd_version(_args: argparse.Namespace) -> int:
+    print(f"toolkit {TOOLKIT_VERSION}")
+    return 0
+
+
+def _cmd_doctor(_args: argparse.Namespace) -> int:
+    checks = {
+        "python_version": sys.version.split()[0],
+        "cryptography_available": True,
+        "collector_c_static_exists": COLLECTOR_BIN.is_file(),
+        "gcc_available": shutil.which("gcc") is not None,
+        "ssh_available": shutil.which("ssh") is not None,
+        "sigma_rules_count": len(list(DEFAULT_SIGMA_RULES.glob("*.yml"))),
+        "yara_rules_count": len(list(DEFAULT_YARA_RULES.glob("*.yar"))),
+        "profiles_count": len(list(PROFILES_DIR.glob("*.yaml"))),
+    }
+    print(json.dumps(checks, indent=2, sort_keys=True))
+    return 0 if checks["collector_c_static_exists"] else 1
+
+
+def _cmd_profiles_list(_args: argparse.Namespace) -> int:
+    for p in sorted(PROFILES_DIR.glob("*.yaml")):
+        data = json.loads(p.read_text(encoding="utf-8"))
+        print(f"{data.get('name', p.stem):<12} {data.get('description', '')}")
+    return 0
+
+
+def _cmd_local_collect(args: argparse.Namespace) -> int:
+    if not COLLECTOR_BIN.is_file():
+        print(
+            f"[!] Missing {COLLECTOR_BIN}. Build first via: make -C collector-c static",
+            file=sys.stderr,
+        )
+        return 1
+
+    if args.dry_run:
+        return subprocess.run([str(COLLECTOR_BIN), "--dry-run"]).returncode
+
+    if not args.output:
+        print("[!] --output <case_dir> is required unless --dry-run is set.", file=sys.stderr)
+        return 2
+
+    prof = _load_profile(args.profile)
+    out_dir = Path(args.output).resolve()
+    artifacts_dir = out_dir / "artifacts"
+    artifacts_dir.mkdir(parents=True, exist_ok=True)
+    custody_path = out_dir / "custody.jsonl"
+    raw_tar = out_dir / "volatile_raw.tar"
+
+    append_custody_event_jsonl(
+        custody_path,
+        actor="toolkit-cli",
+        event="COLLECTION_STARTED",
+        target_host="localhost",
+        details={"profile": args.profile, "examiner": args.examiner},
+    )
+
+    cmd = [
+        str(COLLECTOR_BIN),
+        "--profile",
+        str(prof.get("collector_c_profile", "standard")),
+        "--case-id",
+        args.case_id,
+        "--examiner",
+        args.examiner,
+        "--authority",
+        args.authority,
+        "--tlp",
+        args.tlp,
+        "--max-bytes",
+        str(prof.get("max_bytes", 134217728)),
+        "--stdout",
+        "--manifest-out",
+        str(out_dir / "collector_manifest.json"),
+    ]
+    if args.seccomp_only:
+        cmd.append("--seccomp-only")
+
+    with open(raw_tar, "wb") as tf_out:
+        res = subprocess.run(cmd, stdout=tf_out)
+    if res.returncode != 0:
+        print(f"[!] toolkit-collect-static exited with {res.returncode}", file=sys.stderr)
+        return res.returncode
+
+    with tarfile.open(raw_tar, "r:*") as tf:
+        tf.extractall(artifacts_dir, filter="data")
+
+    host_info = json.loads((artifacts_dir / "volatile" / "host_info.json").read_text(encoding="utf-8"))
+    c_manifest = json.loads((out_dir / "collector_manifest.json").read_text(encoding="utf-8"))
+
+    if args.include_host_collectors:
+        if prof.get("collect_persistence", True):
+            pers = collect_persistence("/")
+            p_path = artifacts_dir / "persistence" / "persistence.json"
+            p_path.parent.mkdir(parents=True, exist_ok=True)
+            p_path.write_text(json.dumps(pers, indent=2), encoding="utf-8")
+        if prof.get("collect_logs", True):
+            logs = collect_logs_and_files("/")
+            l_path = artifacts_dir / "logs" / "logs_and_files.json"
+            l_path.parent.mkdir(parents=True, exist_ok=True)
+            l_path.write_text(json.dumps(logs, indent=2), encoding="utf-8")
+        if prof.get("collect_packages", True):
+            pkgs = collect_packages("/", verify_dpkg_hashes=bool(prof.get("verify_dpkg_hashes", False)))
+            k_path = artifacts_dir / "packages" / "pkg_integrity.json"
+            k_path.parent.mkdir(parents=True, exist_ok=True)
+            k_path.write_text(json.dumps(pkgs, indent=2), encoding="utf-8")
+
+    collector_info = c_manifest["collector"]
+    collector_info["sha256"] = _sha256_file(COLLECTOR_BIN)
+    manifest = build_manifest(
+        source_dir=artifacts_dir,
+        case_id=args.case_id,
+        bundle_id=c_manifest["bundle_id"],
+        host_info={
+            "hostname": host_info["hostname"],
+            "boot_id": host_info["boot_id"],
+            "kernel_release": host_info["kernel_release"],
+            "os_id": c_manifest["host"]["os_id"],
+            "os_version": c_manifest["host"]["os_version"],
+            "arch": host_info["arch"],
+        },
+        collector_info=collector_info,
+        provenance_info={"examiner": args.examiner, "legal_authority": args.authority, "tlp": args.tlp},
+    )
+
+    bundle_tar = out_dir / "bundle.tar"
+    build_deterministic_tar(artifacts_dir, bundle_tar)
+    manifest_path = out_dir / "manifest.json"
+    write_manifest(manifest, manifest_path)
+
+    priv_key = Path(args.sign_key) if args.sign_key else None
+    pub_key: Path | None = None
+    if priv_key is None:
+        priv_key = out_dir / "keys" / "ed25519_priv.pem"
+        pub_key = out_dir / "keys" / "ed25519_pub.pem"
+        generate_ed25519_keypair(priv_key, pub_key)
+
+    sig_path = out_dir / "manifest.sig"
+    sign_manifest(manifest, priv_key, sig_path)
+    (artifacts_dir / "manifest.json").write_bytes(manifest_path.read_bytes())
+    (artifacts_dir / "manifest.sig").write_bytes(sig_path.read_bytes())
+
+    append_custody_event_jsonl(
+        custody_path,
+        actor="toolkit-collect",
+        event="COLLECTION_COMPLETED",
+        target_host=host_info["hostname"],
+        details={"artifact_count": len(manifest["artifacts"]), "bundle_tar": str(bundle_tar)},
+    )
+    (artifacts_dir / "custody.jsonl").write_bytes(custody_path.read_bytes())
+
+    store = EvidenceStore(out_dir / "case.sqlite3")
+    if (artifacts_dir / "persistence" / "persistence.json").is_file():
+        store.ingest_collector_output(
+            json.loads((artifacts_dir / "persistence" / "persistence.json").read_text(encoding="utf-8"))
+        )
+    if (artifacts_dir / "logs" / "logs_and_files.json").is_file():
+        store.ingest_collector_output(
+            json.loads((artifacts_dir / "logs" / "logs_and_files.json").read_text(encoding="utf-8"))
+        )
+    if (artifacts_dir / "packages" / "pkg_integrity.json").is_file():
+        store.ingest_collector_output(
+            json.loads((artifacts_dir / "packages" / "pkg_integrity.json").read_text(encoding="utf-8"))
+        )
+
+    print(f"[+] Case ready: {out_dir}")
+    print(f"    Artifacts dir (for replay/tui): {artifacts_dir}")
+    if pub_key:
+        print(f"    Public key: {pub_key}")
+    return 0
+
+
+def _cmd_remote_collect(args: argparse.Namespace) -> int:
+    prof = _load_profile(args.profile)
+    out_dir = Path(args.output).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    bundle_tar = out_dir / "bundle.tar"
+    custody_path = out_dir / "custody.jsonl"
+
+    append_custody_event_jsonl(
+        custody_path,
+        actor="ssh_stream",
+        event="TRANSPORT_STARTED",
+        target_host=args.target,
+        details={"profile": args.profile},
+    )
+
+    remote_cmd = (
+        f"{args.remote_bin} --profile {prof.get('collector_c_profile', 'quick')} "
+        f"--case-id {args.case_id} --examiner {json.dumps(args.examiner)} "
+        f"--authority {json.dumps(args.authority)} --tlp {args.tlp} --stdout"
+    )
+    nbytes = stream_remote_collector(
+        target=args.target,
+        remote_command=remote_cmd,
+        output_tar_path=bundle_tar,
+        max_bytes=int(prof.get("max_bytes", 536870912)),
+        known_hosts_file=Path(args.known_hosts) if args.known_hosts else None,
+        identity_file=Path(args.identity) if args.identity else None,
+    )
+    append_custody_event_jsonl(
+        custody_path,
+        actor="ssh_stream",
+        event="TRANSPORT_COMPLETED",
+        target_host=args.target,
+        details={"bytes_written": nbytes, "bundle_tar": str(bundle_tar)},
+    )
+    print(f"[+] Remote bundle saved: {bundle_tar} ({nbytes} bytes)")
+    return 0
+
+
+def _resolve_case_source(case_path: Path) -> Path:
+    if case_path.is_dir() and (case_path / "artifacts").is_dir() and not (case_path / "manifest.json").exists():
+        return case_path / "artifacts"
+    if case_path.is_dir() and (case_path / "artifacts" / "manifest.json").is_file():
+        return case_path / "artifacts"
+    return case_path
+
+
+def _cmd_evidence_verify(args: argparse.Namespace) -> int:
+    case_path = Path(args.case)
+    manifest_path = case_path / "manifest.json"
+    bundle_tar = case_path / "bundle.tar"
+    sig_path = case_path / "manifest.sig"
+    custody_path = case_path / "custody.jsonl"
+
+    if manifest_path.is_file() and bundle_tar.is_file():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        sig_bytes = sig_path.read_bytes() if sig_path.is_file() else None
+        pub_key = Path(args.public_key) if args.public_key else (
+            case_path / "keys" / "ed25519_pub.pem" if (case_path / "keys" / "ed25519_pub.pem").is_file() else None
+        )
+        tar_res = verify_tar_against_manifest(bundle_tar, manifest, sig_bytes, pub_key)
+        cust_valid, cust_err = verify_custody_chain_jsonl(custody_path) if custody_path.is_file() else (None, [])
+        out = {"tar_verification": tar_res, "custody_valid": cust_valid, "custody_errors": cust_err}
+        print(json.dumps(out, indent=2, sort_keys=True))
+        ok = bool(tar_res["all_hashes_match"]) and (tar_res["signature_valid"] in (True, None)) and (cust_valid in (True, None))
+        return 0 if ok else 1
+
+    src = _resolve_case_source(case_path)
+    report = replay_case(src, public_key_path=args.public_key)
+    print(json.dumps(report["integrity"], indent=2, sort_keys=True))
+    m_ok = report["integrity"]["manifest"].get("valid") in (True, None)
+    c_ok = report["integrity"]["custody"].get("valid") in (True, None)
+    return 0 if (m_ok and c_ok) else 1
+
+
+def _load_replay(args: argparse.Namespace) -> dict[str, Any]:
+    src = _resolve_case_source(Path(args.case))
+    pub = getattr(args, "public_key", None)
+    if pub is None:
+        candidate = Path(args.case) / "keys" / "ed25519_pub.pem"
+        if candidate.is_file():
+            pub = candidate
+    return replay_case(
+        src,
+        sigma_rule_dir=getattr(args, "sigma_rules", None),
+        yara_rule_dir=getattr(args, "yara_rules", None),
+        public_key_path=pub,
+    )
+
+
+def _cmd_triage(args: argparse.Namespace) -> int:
+    report = _load_replay(args)
+    lines = triage_view.render(report)
+    print("\n".join(terminal_safe(line) for line in lines))
+    return 0
+
+
+def _cmd_findings(args: argparse.Namespace) -> int:
+    report = _load_replay(args)
+    print("\n".join(terminal_safe(line) for line in findings_view.render(report)))
+    return 0
+
+
+def _cmd_process_tree(args: argparse.Namespace) -> int:
+    report = _load_replay(args)
+    print("\n".join(terminal_safe(line) for line in process_tree_view.render(report)))
+    return 0
+
+
+def _cmd_timeline(args: argparse.Namespace) -> int:
+    report = _load_replay(args)
+    for row in report.get("timeline", []):
+        print(f"{row.get('timestamp_utc')}  [{row.get('source')}]  {terminal_safe(row.get('summary'))}")
+    if not report.get("timeline"):
+        print("No timeline events recorded.")
+    return 0
+
+
+def _load_snapshot_dir(case_dir: Path) -> dict[str, Any]:
+    src = _resolve_case_source(case_dir)
+    snap: dict[str, Any] = {}
+    for key, rel in [
+        ("persistence", "persistence/persistence.json"),
+        ("logs_and_files", "logs/logs_and_files.json"),
+        ("packages", "packages/pkg_integrity.json"),
+    ]:
+        p = src / rel
+        if p.is_file():
+            snap[key] = json.loads(p.read_text(encoding="utf-8"))
+    return snap
+
+
+def _cmd_diff(args: argparse.Namespace) -> int:
+    base = _load_snapshot_dir(Path(args.baseline))
+    curr = _load_snapshot_dir(Path(args.current))
+    print(json.dumps(diff_snapshots(base, curr), indent=2, sort_keys=True))
+    return 0
+
+
+def _cmd_replay(args: argparse.Namespace) -> int:
+    report = _load_replay(args)
+    rendered = json.dumps(report, indent=2, sort_keys=True, ensure_ascii=False)
+    if args.output:
+        Path(args.output).write_text(rendered + "\n", encoding="utf-8")
+    else:
+        print(rendered)
+    return 0
+
+
+def _cmd_tui(args: argparse.Namespace) -> int:
+    tui_args = [str(_resolve_case_source(Path(args.case)))]
+    if args.public_key:
+        tui_args.extend(["--public-key", str(args.public_key)])
+    return tui_app.main(tui_args)
+
+
+def _cmd_report(args: argparse.Namespace) -> int:
+    report = _load_replay(args)
+    if args.format == "json":
+        out = json.dumps(report, indent=2, sort_keys=True, ensure_ascii=False)
+        if args.redact_secrets:
+            out = _redact_text(out)
+    elif args.format == "html":
+        out = _render_html_report(report, args.redact_secrets)
+    elif args.format == "text":
+        out = "\n".join(terminal_safe(line) for line in triage_view.render(report))
+        if args.redact_secrets:
+            out = _redact_text(out)
+    else:
+        out = render_markdown(report)
+        if args.redact_secrets:
+            out = _redact_text(out)
+
+    if args.output:
+        Path(args.output).write_text(out + "\n", encoding="utf-8")
+    else:
+        print(out)
+    return 0
+
+
+def _cmd_export(args: argparse.Namespace) -> int:
+    report = _load_replay(args)
+    if args.format == "stix":
+        out = json.dumps(build_stix_bundle(report), indent=2, sort_keys=True, ensure_ascii=False)
+    elif args.format == "navigator":
+        out = json.dumps(build_navigator_layer(report), indent=2, sort_keys=True, ensure_ascii=False)
+    else:
+        out = export_plaso_jsonl(report).rstrip("\n")
+    if args.output:
+        Path(args.output).write_text(out + "\n", encoding="utf-8")
+    else:
+        print(out)
+    return 0
+
+
+def _cmd_certificate(args: argparse.Namespace) -> int:
+    case_path = Path(args.case)
+    src = _resolve_case_source(case_path)
+    report = _load_replay(args)
+    manifest_path = (src / "manifest.json") if (src / "manifest.json").is_file() else (case_path / "manifest.json")
+    manifest_bytes = manifest_path.read_bytes() if manifest_path.is_file() else None
+    manifest = json.loads(manifest_bytes) if manifest_bytes else {}
+    cert = render_bsa_s63_certificate(report, manifest=manifest, manifest_bytes=manifest_bytes)
+    if args.output:
+        Path(args.output).write_text(cert, encoding="utf-8")
+    else:
+        print(cert)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="toolkit", description="Linux Host Forensics & Triage Toolkit")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("version", help="Print toolkit version").set_defaults(func=_cmd_version)
+    sub.add_parser("doctor", help="Check workstation dependencies, binaries & rules").set_defaults(func=_cmd_doctor)
+
+    prof = sub.add_parser("profiles", help="Manage collection profiles")
+    prof_sub = prof.add_subparsers(dest="profiles_cmd", required=True)
+    prof_sub.add_parser("list", help="List available profiles").set_defaults(func=_cmd_profiles_list)
+
+    loc = sub.add_parser("local", help="Run local static collector workflow")
+    loc_sub = loc.add_subparsers(dest="local_cmd", required=True)
+    lc = loc_sub.add_parser("collect", help="Collect local host evidence using toolkit-collect-static")
+    lc.add_argument("--dry-run", action="store_true")
+    lc.add_argument("--output", help="Case output directory")
+    lc.add_argument("--profile", default="standard", choices=["quick", "standard", "full", "targeted"])
+    lc.add_argument("--case-id", default="case-001")
+    lc.add_argument("--examiner", default="Lead Responder")
+    lc.add_argument("--authority", default="IR-2026-000")
+    lc.add_argument("--tlp", default="AMBER", choices=["WHITE", "GREEN", "AMBER", "RED"])
+    lc.add_argument("--seccomp-only", action="store_true")
+    lc.add_argument("--include-host-collectors", action="store_true")
+    lc.add_argument("--sign-key", help="PEM Ed25519 private key path")
+    lc.set_defaults(func=_cmd_local_collect)
+
+    rem = sub.add_parser("remote", help="Remote SSH RAM-streaming acquisition")
+    rem_sub = rem.add_subparsers(dest="remote_cmd", required=True)
+    rc = rem_sub.add_parser("collect", help="Stream remote collector over hardened SSH")
+    rc.add_argument("target", help="SSH destination [user@]host")
+    rc.add_argument("--output", required=True, help="Local workstation case output directory")
+    rc.add_argument("--profile", default="quick", choices=["quick", "standard", "full", "targeted"])
+    rc.add_argument("--case-id", default="case-001")
+    rc.add_argument("--examiner", default="Lead Responder")
+    rc.add_argument("--authority", default="IR-2026-000")
+    rc.add_argument("--tlp", default="AMBER", choices=["WHITE", "GREEN", "AMBER", "RED"])
+    rc.add_argument("--known-hosts")
+    rc.add_argument("--identity")
+    rc.add_argument("--remote-bin", default="toolkit-collect-static")
+    rc.set_defaults(func=_cmd_remote_collect)
+
+    ev = sub.add_parser("evidence", help="Verify collected evidence bundles")
+    ev_sub = ev.add_subparsers(dest="evidence_cmd", required=True)
+    ev_v = ev_sub.add_parser("verify", help="Verify manifest hashes, Ed25519 sig & custody chain")
+    ev_v.add_argument("case")
+    ev_v.add_argument("--public-key")
+    ev_v.set_defaults(func=_cmd_evidence_verify)
+
+    for cmd_name, fn in [
+        ("triage", _cmd_triage),
+        ("findings", _cmd_findings),
+        ("process-tree", _cmd_process_tree),
+        ("timeline", _cmd_timeline),
+    ]:
+        sp = sub.add_parser(cmd_name)
+        sp.add_argument("case")
+        sp.add_argument("--public-key")
+        sp.set_defaults(func=fn)
+
+    df = sub.add_parser("diff", help="Compare baseline and current case directories")
+    df.add_argument("baseline")
+    df.add_argument("current")
+    df.set_defaults(func=_cmd_diff)
+
+    rp = sub.add_parser("replay", help="Deterministic offline rule replay")
+    rp.add_argument("case")
+    rp.add_argument("--sigma-rules")
+    rp.add_argument("--yara-rules")
+    rp.add_argument("--public-key")
+    rp.add_argument("--output")
+    rp.set_defaults(func=_cmd_replay)
+
+    tu = sub.add_parser("tui", help="Launch interactive terminal UI")
+    tu.add_argument("case")
+    tu.add_argument("--public-key")
+    tu.set_defaults(func=_cmd_tui)
+
+    rep = sub.add_parser("report", help="Generate sanitized case report")
+    rep.add_argument("case")
+    rep.add_argument("--format", default="markdown", choices=["text", "json", "markdown", "html"])
+    rep.add_argument("--redact-secrets", action="store_true")
+    rep.add_argument("--public-key")
+    rep.add_argument("--output")
+    rep.set_defaults(func=_cmd_report)
+
+    ex = sub.add_parser("export", help="Export findings to STIX / ATT&CK Navigator / Plaso")
+    ex.add_argument("case")
+    ex.add_argument("--format", required=True, choices=["stix", "navigator", "plaso"])
+    ex.add_argument("--public-key")
+    ex.add_argument("--output")
+    ex.set_defaults(func=_cmd_export)
+
+    ct = sub.add_parser("certificate", help="Generate BSA Section 63 certificate draft")
+    ct.add_argument("case")
+    ct.add_argument("--template", default="bsa-s63", choices=["bsa-s63"])
+    ct.add_argument("--public-key")
+    ct.add_argument("--output")
+    ct.set_defaults(func=_cmd_certificate)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
