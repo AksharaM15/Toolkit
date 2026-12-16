@@ -1,4 +1,4 @@
-"""Collector for authentication/session logs, journald paths, and file/timestamp anomalies."""
+"""Collector for authentication/session logs, journald paths, and statx/metadata anomalies."""
 
 from __future__ import annotations
 
@@ -25,20 +25,43 @@ def _safe_lstat(path: Path) -> os.stat_result | None:
         return None
 
 
-def _hash_file_capped(path: Path, max_bytes: int = 32 * 1024 * 1024) -> tuple[str | None, int, str, dict[str, Any]]:
+def _hash_file_capped(
+    path: Path, max_bytes: int = 32 * 1024 * 1024
+) -> tuple[str | None, int, str, str, str, dict[str, Any]]:
     """
-    Read file safely using O_NOFOLLOW + O_NOATIME fallback, returning
-    (sha256_hex, bytes_read, status, stat_comparison).
+    Hash a regular file safely with O_NOFOLLOW + O_NOATIME fallback and pre/post stat checks.
+    Returns (sha256_hex, bytes_read, status, consistency, impact_level, meta).
     """
     st_before = _safe_lstat(path)
     if st_before is None:
-        return None, 0, "MISSING", {}
+        return None, 0, "MISSING", "UNVERIFIED", "MINIMIZED_IMPACT", {}
     if stat.S_ISLNK(st_before.st_mode):
-        return None, 0, "SYMLINK_SKIPPED", {"mode": oct(stat.S_IMODE(st_before.st_mode))}
+        return (
+            None,
+            0,
+            "SYMLINK_SKIPPED",
+            "UNVERIFIED",
+            "DOCUMENTED_IMPACT",
+            {"mode": oct(stat.S_IMODE(st_before.st_mode))},
+        )
     if not stat.S_ISREG(st_before.st_mode):
-        return None, 0, "NON_REGULAR_SKIPPED", {"mode": oct(stat.S_IMODE(st_before.st_mode))}
+        return (
+            None,
+            0,
+            "NON_REGULAR_SKIPPED",
+            "UNVERIFIED",
+            "DOCUMENTED_IMPACT",
+            {"mode": oct(stat.S_IMODE(st_before.st_mode))},
+        )
     if st_before.st_size > max_bytes:
-        return None, 0, "SIZE_CAP_EXCEEDED", {"size_bytes": st_before.st_size, "max_bytes": max_bytes}
+        return (
+            None,
+            0,
+            "SIZE_CAP_EXCEEDED",
+            "PARTIAL",
+            "DOCUMENTED_IMPACT",
+            {"size_bytes": st_before.st_size, "max_bytes": max_bytes},
+        )
 
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     noatime = getattr(os, "O_NOATIME", 0)
@@ -46,6 +69,7 @@ def _hash_file_capped(path: Path, max_bytes: int = 32 * 1024 * 1024) -> tuple[st
     hasher = hashlib.sha256()
     bytes_read = 0
     atime_preserved = False
+    impact_level = "MINIMIZED_IMPACT"
 
     try:
         try:
@@ -53,6 +77,7 @@ def _hash_file_capped(path: Path, max_bytes: int = 32 * 1024 * 1024) -> tuple[st
             atime_preserved = True
         except OSError:
             fd = os.open(path, flags)
+            impact_level = "DOCUMENTED_IMPACT"
 
         with os.fdopen(fd, "rb") as f:
             fd = None
@@ -62,12 +87,33 @@ def _hash_file_capped(path: Path, max_bytes: int = 32 * 1024 * 1024) -> tuple[st
                     break
                 bytes_read += len(chunk)
                 if bytes_read > max_bytes:
-                    return None, bytes_read, "SIZE_CAP_EXCEEDED", {"max_bytes": max_bytes}
+                    return (
+                        None,
+                        bytes_read,
+                        "SIZE_CAP_EXCEEDED",
+                        "PARTIAL",
+                        "DOCUMENTED_IMPACT",
+                        {"max_bytes": max_bytes},
+                    )
                 hasher.update(chunk)
     except PermissionError:
-        return None, 0, "PERMISSION_DENIED", {"size_bytes": st_before.st_size}
+        return (
+            None,
+            0,
+            "PERMISSION_DENIED",
+            "PARTIAL",
+            "DOCUMENTED_IMPACT",
+            {"size_bytes": st_before.st_size},
+        )
     except OSError as exc:
-        return None, 0, f"ERROR:{exc.errno or exc}", {"size_bytes": st_before.st_size}
+        return (
+            None,
+            0,
+            f"ERROR:{exc.errno or exc}",
+            "UNVERIFIED",
+            "UNSUPPORTED",
+            {"size_bytes": st_before.st_size},
+        )
     finally:
         if fd is not None:
             try:
@@ -99,11 +145,13 @@ def _hash_file_capped(path: Path, max_bytes: int = 32 * 1024 * 1024) -> tuple[st
         "zero_byte_anomaly": st_before.st_size == 0,
         "raced_during_read": raced,
     }
-    return hasher.hexdigest(), bytes_read, "RACED" if raced else "OK", meta
+    status = "RACED" if raced else "OK"
+    consistency = "RACED" if raced else "CONSISTENT"
+    return hasher.hexdigest(), bytes_read, status, consistency, impact_level, meta
 
 
 def inspect_file_metadata(paths: list[str | Path], root_path: str | Path = "/") -> list[dict[str, Any]]:
-    """Inspect file metadata and flag timestamp/permission anomalies (e.g., mtime > ctime)."""
+    """Inspect file/directory metadata and flag timestamp or permission anomalies."""
     root = Path(root_path)
     findings: list[dict[str, Any]] = []
     for raw_p in paths:
@@ -112,7 +160,13 @@ def inspect_file_metadata(paths: list[str | Path], root_path: str | Path = "/") 
             p = root / p
         st = _safe_lstat(p)
         if st is None:
-            findings.append({"path": str(p), "status": "MISSING"})
+            findings.append({
+                "archive_target": "logs/recent_changes.jsonl",
+                "path": str(p),
+                "status": "MISSING",
+                "consistency": "UNVERIFIED",
+                "impact_level": "MINIMIZED_IMPACT",
+            })
             continue
 
         anomalies: list[str] = []
@@ -127,8 +181,11 @@ def inspect_file_metadata(paths: list[str | Path], root_path: str | Path = "/") 
             anomalies.append("WORLD_WRITABLE")
 
         findings.append({
+            "archive_target": "logs/recent_changes.jsonl",
             "path": str(p),
             "status": "OK",
+            "consistency": "CONSISTENT",
+            "impact_level": "MINIMIZED_IMPACT",
             "size_bytes": st.st_size,
             "uid": st.st_uid,
             "gid": st.st_gid,
@@ -146,13 +203,16 @@ def collect_logs_and_files(
     root_path: str | Path = "/",
     extra_watch_paths: list[str | Path] | None = None,
 ) -> dict[str, Any]:
-    """Collect auth/session logs, journald inventory, and file timestamp anomaly checks."""
+    """Collect auth/session logs, journald inventory, and recent file/timestamp anomalies."""
     root = Path(root_path)
     log_candidates: list[tuple[str, Path]] = [
         ("auth_log", root / "var/log/auth.log"),
         ("secure_log", root / "var/log/secure"),
+        ("syslog", root / "var/log/syslog"),
+        ("messages", root / "var/log/messages"),
         ("wtmp", root / "var/log/wtmp"),
         ("btmp", root / "var/log/btmp"),
+        ("lastlog", root / "var/log/lastlog"),
         ("utmp_run", root / "run/utmp"),
         ("utmp_var_run", root / "var/run/utmp"),
     ]
@@ -179,8 +239,11 @@ def collect_logs_and_files(
                         st = _safe_lstat(jp)
                         if st is not None:
                             journal_files.append({
+                                "archive_target": "logs/auth_events.jsonl",
                                 "kind": jkind,
                                 "path": str(jp),
+                                "consistency": "CONSISTENT",
+                                "impact_level": "MINIMIZED_IMPACT",
                                 "size_bytes": st.st_size,
                                 "ino": st.st_ino,
                                 "mtime_utc": _iso_from_ts(st.st_mtime),
@@ -189,14 +252,17 @@ def collect_logs_and_files(
 
     log_records: list[dict[str, Any]] = []
     for kind, p in log_candidates:
-        digest, nbytes, status, meta = _hash_file_capped(p)
-        if status == "MISSING" and kind in ("rotated_log",):
+        digest, nbytes, status, consistency, impact_level, meta = _hash_file_capped(p)
+        if status == "MISSING" and kind == "rotated_log":
             continue
         log_records.append({
+            "archive_target": "logs/auth_events.jsonl",
             "category": "logs",
             "kind": kind,
             "path": str(p),
             "status": status,
+            "consistency": consistency,
+            "impact_level": impact_level,
             "bytes_hashed": nbytes,
             "sha256": digest,
             "meta": meta,
@@ -217,8 +283,13 @@ def collect_logs_and_files(
 
     return {
         "collector": "logs_and_files",
+        "schema_version": "1.0.0",
         "collected_at_utc": _utc_now_iso(),
         "root_path": str(root),
+        "outputs": {
+            "logs/auth_events.jsonl": log_records + journal_files,
+            "logs/recent_changes.jsonl": metadata_checks,
+        },
         "summary": {
             "log_entries": len(log_records),
             "journal_files": len(journal_files),
