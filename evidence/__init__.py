@@ -17,8 +17,11 @@ from .signing import (
     generate_ed25519_keypair,
     load_private_key,
     load_public_key,
+    sign_manifest,
     sign_manifest_bytes,
     verify_manifest_bytes,
+    verify_manifest_signature,
+    verify_tar_against_manifest,
 )
 from .tar_builder import build_deterministic_tar
 
@@ -35,7 +38,10 @@ __all__ = [
     "generate_ed25519_keypair",
     "load_private_key",
     "load_public_key",
+    "sign_manifest",
     "sign_manifest_bytes",
     "verify_manifest_bytes",
+    "verify_manifest_signature",
+    "verify_tar_against_manifest",
     "build_deterministic_tar",
 ]
