@@ -136,11 +136,14 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def _extract_tar_safely(tf: tarfile.TarFile, destination: Path) -> None:
+def _extract_tar_safely(
+    tf: tarfile.TarFile,
+    destination: Path,
+    max_total_bytes: int = 512 * 1024 * 1024,
+) -> None:
     """Extract regular files without relying on Python 3.12's tar filter API."""
     max_members = 20_000
     max_file_bytes = 32 * 1024 * 1024
-    max_total_bytes = 256 * 1024 * 1024
     destination.mkdir(parents=True, exist_ok=True)
     root = destination.resolve()
     seen: set[str] = set()
@@ -390,9 +393,15 @@ def _cmd_local_collect(args: argparse.Namespace) -> int:
 def _cmd_remote_collect(args: argparse.Namespace) -> int:
     prof = _load_profile(args.profile)
     out_dir = Path(args.output).resolve()
+    if out_dir.exists() and (not out_dir.is_dir() or any(out_dir.iterdir())):
+        raise ValueError(f"Remote case output must be a new or empty directory: {out_dir}")
     out_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(out_dir, 0o700)
+    artifacts_dir = out_dir / "artifacts"
+    artifacts_dir.mkdir(mode=0o700)
     bundle_tar = out_dir / "bundle.tar"
     custody_path = out_dir / "custody.jsonl"
+    raw_tar = out_dir / "volatile_raw.tar"
 
     append_custody_event_jsonl(
         custody_path,
@@ -402,6 +411,7 @@ def _cmd_remote_collect(args: argparse.Namespace) -> int:
         details={"profile": args.profile},
     )
 
+    max_bytes = int(prof.get("max_bytes", 536870912))
     remote_cmd = build_remote_collector_command(
         remote_bin=args.remote_bin,
         profile=str(prof.get("collector_c_profile", "quick")),
@@ -409,12 +419,13 @@ def _cmd_remote_collect(args: argparse.Namespace) -> int:
         examiner=args.examiner,
         authority=args.authority,
         tlp=args.tlp,
+        max_bytes=max_bytes,
     )
     nbytes = stream_remote_collector(
         target=args.target,
         remote_command=remote_cmd,
-        output_tar_path=bundle_tar,
-        max_bytes=int(prof.get("max_bytes", 536870912)),
+        output_tar_path=raw_tar,
+        max_bytes=max_bytes,
         known_hosts_file=Path(args.known_hosts) if args.known_hosts else None,
         identity_file=Path(args.identity) if args.identity else None,
     )
@@ -425,7 +436,58 @@ def _cmd_remote_collect(args: argparse.Namespace) -> int:
         target_host=args.target,
         details={"bytes_written": nbytes, "bundle_tar": str(bundle_tar)},
     )
-    print(f"{_c('1;32', '[+] Remote bundle saved:')} {bundle_tar} ({nbytes} bytes)")
+    with tarfile.open(raw_tar, "r:*") as tf:
+        _extract_tar_safely(tf, artifacts_dir, max_total_bytes=max_bytes)
+
+    host_info = json.loads((artifacts_dir / "volatile" / "host_info.json").read_text(encoding="utf-8"))
+    collector_info = {
+        "name": "toolkit-collect-static",
+        "remote_path": args.remote_bin,
+        "collection_profile": args.profile,
+        "binary_sha256": None,
+        "binary_hash_status": "NOT_ATTESTED_BY_REMOTE_HOST",
+    }
+    bundle_id = f"remote-{args.case_id}-{str(host_info.get('boot_id', 'unknown'))[:8]}"
+    manifest = build_manifest(
+        source_dir=artifacts_dir,
+        case_id=args.case_id,
+        bundle_id=bundle_id,
+        host_info=host_info,
+        collector_info=collector_info,
+        provenance_info={
+            "examiner": args.examiner,
+            "legal_authority": args.authority,
+            "tlp": args.tlp,
+            "collection_mode": "remote-ssh",
+            "remote_target": args.target,
+            "remote_binary_hash": "NOT_VERIFIED",
+        },
+    )
+    build_deterministic_tar(artifacts_dir, bundle_tar)
+    manifest_path = out_dir / "manifest.json"
+    write_manifest(manifest, manifest_path)
+
+    priv_key = out_dir / "keys" / "ed25519_priv.pem"
+    pub_key = out_dir / "keys" / "ed25519_pub.pem"
+    generate_ed25519_keypair(priv_key, pub_key)
+    sig_path = out_dir / "manifest.sig"
+    signature = sign_manifest(manifest, priv_key, sig_path)
+    (artifacts_dir / "manifest.json").write_bytes(manifest_path.read_bytes())
+    (artifacts_dir / "manifest.sig").write_bytes(signature)
+
+    append_custody_event_jsonl(
+        custody_path,
+        actor="toolkit-cli",
+        event="REMOTE_CASE_PACKAGED",
+        target_host=host_info.get("hostname", args.target),
+        details={"artifact_count": len(manifest["artifacts"]), "remote_binary_hash_verified": False},
+    )
+    (artifacts_dir / "custody.jsonl").write_bytes(custody_path.read_bytes())
+    print(f"{_c('1;32', '[+] Remote case bundle ready:')} {out_dir} ({nbytes} streamed bytes)")
+    print(f"    Verify:  toolkit verify {out_dir}")
+    print(f"    Triage:  toolkit triage {out_dir}")
+    print(f"    Report:  toolkit report {out_dir} --format html --redact-secrets --output {out_dir / 'report.html'}")
+    print(f"    PubKey:  {pub_key}")
     return 0
 
 
