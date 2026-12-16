@@ -1,0 +1,13 @@
+{
+  "title": "SSH authorized_keys forced command persistence",
+  "id": "M3-SIGMA-SSH-FORCED-001",
+  "status": "stable",
+  "description": "Flags SSH authorized_keys entries configured with command= forced-command options.",
+  "logsource": {"category": "persistence"},
+  "detection": {
+    "selection": {"forced_command": true},
+    "condition": "selection"
+  },
+  "level": "high",
+  "tags": ["attack.persistence", "attack.t1098.004"]
+}

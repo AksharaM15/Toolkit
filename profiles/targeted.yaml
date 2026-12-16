@@ -1,0 +1,10 @@
+{
+  "name": "targeted",
+  "description": "Targeted volatile + /tmp & deleted-exe recovery + persistence verification",
+  "collector_c_profile": "standard",
+  "collect_persistence": true,
+  "collect_logs": false,
+  "collect_packages": false,
+  "verify_dpkg_hashes": false,
+  "max_bytes": 134217728
+}

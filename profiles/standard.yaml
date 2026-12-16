@@ -1,0 +1,10 @@
+{
+  "name": "standard",
+  "description": "Balanced volatile, cross-view, persistence, log metadata, and package checks",
+  "collector_c_profile": "standard",
+  "collect_persistence": true,
+  "collect_logs": true,
+  "collect_packages": true,
+  "verify_dpkg_hashes": true,
+  "max_bytes": 134217728
+}
