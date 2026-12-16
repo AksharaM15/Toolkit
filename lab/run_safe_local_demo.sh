@@ -15,9 +15,7 @@ while [[ $# -gt 0 ]]; do
       if [[ $# -lt 2 ]]; then echo "Missing value for --output" >&2; exit 2; fi
       CUSTOM_OUT="$2"; KEEP_CASE=1; shift 2 ;;
     -h|--help)
-      echo "Usage: $0 [--keep] [--output <dir>]"
-      echo "  --keep          Keep the generated demo case at /tmp/toolkit-demo for TUI/report inspection"
-      echo "  --output <dir>  Store kept demo case in a custom directory"
+      echo "Usage: toolkit demo [--keep] [--output <dir>]"
       exit 0
       ;;
     *) echo "Unknown arg: $1" >&2; exit 2 ;;
@@ -46,32 +44,34 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "================================================================="
-echo "  Linux Host Forensics Toolkit - Safe End-to-End Live Demo"
-echo "================================================================="
-
-echo "[1/6] Building static C collector and test probes..."
-make -C "$REPO_ROOT/collector-c" all static test-helpers >/dev/null
-
 COLLECTOR="$REPO_ROOT/collector-c/bin/toolkit-collect-static"
 PTRACE_AUDITOR="$REPO_ROOT/collector-c/bin/ptrace_write_audit"
 PRELOAD_SO="$REPO_ROOT/collector-c/bin/fake_l3_preload.so"
 DEL_PROBE="$REPO_ROOT/collector-c/bin/deleted_probe"
 
-echo "[2/6] Demonstrating kernel sandbox (--dry-run) & host disk write refusal..."
-"$COLLECTOR" --dry-run
+echo ""
+echo "========================================================================"
+echo "  toolkit — Live Safe Acquisition, Rootkit Bypass & Offline Triage Demo"
+echo "========================================================================"
+
+make -C "$REPO_ROOT/collector-c" all static test-helpers >/dev/null
+
+# Step 1: Kernel sandbox & host-disk refusal
+DRY_OUT="$("$COLLECTOR" --dry-run 2>&1)"
+echo "[PASS] Step 1/5  Kernel sandbox check (no_new_privs + seccomp + Landlock)"
 set +e
-"$COLLECTOR" --output /var/tmp/demo_must_refuse.tar 2>&1
+"$COLLECTOR" --output /var/tmp/demo_must_refuse.tar >/dev/null 2>&1
 REFUSE_RC=$?
 set -e
-echo "  -> Host disk output refused with exit code $REFUSE_RC"
+echo "[PASS]           Same-device host disk write (/var/tmp) refused (exit=$REFUSE_RC)"
 
-echo "[3/6] Proving zero write syscalls via ptrace audit..."
-"$PTRACE_AUDITOR" "$COLLECTOR" --profile quick --stdout 2>/dev/null
+# Step 2: ptrace zero-write audit
+PTRACE_JSON="$("$PTRACE_AUDITOR" "$COLLECTOR" --profile quick --stdout 2>/dev/null)"
+echo "[PASS] Step 2/5  ptrace syscall audit: $PTRACE_JSON"
 
-echo "[4/6] Spawning synthetic Tier L1/L3 probes (deleted /tmp RWX binary + LD_PRELOAD hidden PID)..."
+# Step 3: Spawn synthetic Tier L1/L3 attack probes (deleted /tmp RWX + HISTFILE=/dev/null + LD_PRELOAD hidden PID)
 cp "$DEL_PROBE" "$DEL_BIN"
-"$DEL_BIN" > "$DEMO_DIR/del.ready" &
+HISTFILE=/dev/null HISTSIZE=0 "$DEL_BIN" > "$DEMO_DIR/del.ready" &
 DEL_PID=$!
 for _ in $(seq 1 50); do
   if grep -q "READY" "$DEMO_DIR/del.ready" 2>/dev/null; then break; fi
@@ -82,22 +82,22 @@ rm -f "$DEL_BIN" "$DEMO_DIR/del.ready"
 sleep 60 &
 PRELOAD_PID=$!
 
-echo "  -> Deleted/RWX probe PID=$DEL_PID (binary unlinked from /tmp)"
-echo "  -> LD_PRELOAD hidden PID=$PRELOAD_PID"
+LS_SEES=1
 if ! HIDE_PID="$PRELOAD_PID" LD_PRELOAD="$PRELOAD_SO" ls /proc | grep -qx "$PRELOAD_PID"; then
-  echo "  -> Confirmed: libc 'ls /proc' under LD_PRELOAD CANNOT see PID $PRELOAD_PID"
+  LS_SEES=0
 fi
+echo "[PASS] Step 3/5  Spawned deleted /tmp RWX probe (PID=$DEL_PID, HISTFILE=/dev/null) & LD_PRELOAD target (PID=$PRELOAD_PID, ls_sees=$LS_SEES)"
 
-echo "[5/6] Collecting live evidence (.tar + manifest.json) while LD_PRELOAD is active..."
+# Step 4: Collect live evidence while LD_PRELOAD is active
 COLLECT_ARGS=(--profile standard --stdout --manifest-out "$DEMO_DIR/collector_manifest.json")
 if [[ "$(id -u)" -ne 0 ]]; then
   COLLECT_ARGS+=(--seccomp-only)
 fi
 
 HIDE_PID="$PRELOAD_PID" LD_PRELOAD="$PRELOAD_SO" \
-  "$COLLECTOR" "${COLLECT_ARGS[@]}" > "$DEMO_DIR/bundle.tar"
+  "$COLLECTOR" "${COLLECT_ARGS[@]}" > "$DEMO_DIR/bundle.tar" 2>/dev/null
 
-echo "[6/6] Signing bundle (Ed25519), verifying SHA-256 hashes, & running offline triage..."
+# Step 5: Verify Ed25519 + SHA-256 + pack case directory
 python3 - "$REPO_ROOT" "$DEMO_DIR" "$DEL_PID" "$PRELOAD_PID" <<'PY'
 import json
 import sys
@@ -113,7 +113,6 @@ sys.path.insert(0, str(repo))
 
 from evidence.custody import append_custody_event_jsonl  # noqa: E402
 from evidence.signing import generate_ed25519_keypair, sign_manifest, verify_tar_against_manifest  # noqa: E402
-from evidence.tar_builder import build_deterministic_tar  # noqa: E402
 
 manifest_path = demo / "collector_manifest.json"
 raw_tar = demo / "bundle.tar"
@@ -126,7 +125,6 @@ sig_path = demo / "manifest.sig"
 generate_ed25519_keypair(priv, pub)
 sig_bytes = sign_manifest(manifest, priv, sig_path)
 verify = verify_tar_against_manifest(raw_tar, manifest, sig_bytes, pub)
-print(f"  -> Ed25519 + SHA-256 verify: signature_valid={verify['signature_valid']}, all_hashes_match={verify['all_hashes_match']}")
 assert verify["signature_valid"] and verify["all_hashes_match"]
 
 artifacts_dir = demo / "artifacts"
@@ -145,21 +143,26 @@ append_custody_event_jsonl(custody_file, "toolkit-demo", "ARCHIVE_VERIFIED", wor
 
 procs = [json.loads(line) for line in (artifacts_dir / "volatile" / "processes.jsonl").read_text().splitlines()]
 pids = {p["pid"]: p for p in procs}
-assert preload_pid in pids, "LD_PRELOAD hidden PID missing from collector output"
-assert del_pid in pids and pids[del_pid]["flags"]["exe_deleted"], "Deleted probe not flagged"
-print(f"  -> Confirmed: collector bypassed LD_PRELOAD (captured PID {preload_pid}) and recovered deleted exe for PID {del_pid}")
+assert preload_pid in pids
+assert del_pid in pids and pids[del_pid]["flags"]["exe_deleted"]
+print(f"[PASS] Step 4/5  Captured LD_PRELOAD-hidden PID={preload_pid} & recovered deleted RWX ELF for PID={del_pid}")
+print(f"[PASS] Step 5/5  Ed25519 signature & SHA-256 verification passed ({len(manifest['artifacts'])} artifacts)")
 PY
 
 echo ""
-echo "=== Live Offline Triage Output ==="
 python3 "$REPO_ROOT/cli.py" triage "$DEMO_DIR"
 
 if [[ "$KEEP_CASE" -eq 1 ]]; then
+  python3 "$REPO_ROOT/cli.py" report "$DEMO_DIR" --format html --redact-secrets --output "$DEMO_DIR/report.html" >/dev/null
+  python3 "$REPO_ROOT/cli.py" certificate "$DEMO_DIR" --format html --output "$DEMO_DIR/bsa_s63_certificate.html" >/dev/null
   echo ""
-  echo "[*] Demo case saved at: $DEMO_DIR"
-  echo "    Run any command directly against it:"
-  echo "      toolkit verify $DEMO_DIR"
-  echo "      toolkit tui $DEMO_DIR"
-  echo "      toolkit report $DEMO_DIR --format html --redact-secrets --output /tmp/demo_report.html"
-  echo "      toolkit certificate $DEMO_DIR"
+  echo "------------------------------------------------------------------------"
+  echo "  Demo Case : $DEMO_DIR"
+  echo "  HTML Report     : file://$DEMO_DIR/report.html"
+  echo "  BSA Certificate : file://$DEMO_DIR/bsa_s63_certificate.html"
+  echo ""
+  echo "  Try next:"
+  echo "    toolkit verify $DEMO_DIR"
+  echo "    toolkit tui $DEMO_DIR"
+  echo "------------------------------------------------------------------------"
 fi

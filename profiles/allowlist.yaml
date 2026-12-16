@@ -1,0 +1,13 @@
+{
+  "description": "Default known-good analyst allowlist to suppress benign environment noise without hiding it silently.",
+  "ignored_paths": [
+    "/usr/bin/python3",
+    "/usr/lib/systemd/systemd"
+  ],
+  "ignored_comms": [],
+  "ignored_ips": [
+    "127.0.0.1",
+    "::1"
+  ],
+  "ignored_rule_ids": []
+}

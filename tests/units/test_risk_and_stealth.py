@@ -1,0 +1,110 @@
+"""Tests for cross-domain attack chains, stealth detectors, allowlisting, and risk scoring."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT))
+
+from analysis.risk_and_chains import enrich_and_rank_report  # noqa: E402
+from collectors.stealth import collect_stealth_indicators  # noqa: E402
+from exports.bsa_s63 import render_bsa_s63_html  # noqa: E402
+from reporting.report import render_html  # noqa: E402
+
+
+class TestRiskChainsAndStealth(unittest.TestCase):
+    def test_stealth_collectors_detect_history_dns_webshell_and_docker(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "root").mkdir()
+            (root / "etc").mkdir()
+            (root / "var" / "www").mkdir(parents=True)
+
+            # Truncated history + custom hosts override + unexpected nameserver + webshell
+            (root / "root" / ".bash_history").write_bytes(b"")
+            (root / "etc" / "hosts").write_text("198.51.100.44 updates.vendor.example\n", encoding="utf-8")
+            (root / "etc" / "resolv.conf").write_text("nameserver 203.0.113.53\n", encoding="utf-8")
+            (root / "var" / "www" / "shell.php").write_text("<?php eval($_POST['cmd']); ?>", encoding="utf-8")
+
+            res = collect_stealth_indicators(root)
+            cats = {i["category"] for i in res["items"]}
+            self.assertIn("shell_history", cats)
+            self.assertIn("dns_hijack", cats)
+            self.assertIn("webshell", cats)
+
+    def test_cross_domain_chains_and_allowlist_ranking(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            case_dir = Path(tmpdir)
+            (case_dir / "volatile").mkdir()
+            (case_dir / "crossview").mkdir()
+            (case_dir / "persistence").mkdir()
+
+            (case_dir / "volatile" / "sockets.jsonl").write_text(
+                json.dumps({"local_addr": "10.0.0.5", "local_port": 4444, "remote_addr": "198.51.100.9", "remote_port": 9001}) + "\n",
+                encoding="utf-8",
+            )
+            (case_dir / "crossview" / "checks.jsonl").write_text(
+                json.dumps({"domain": "processes", "status": "OBSERVATION_TAMPERED", "view_a_name": "a", "view_b_name": "b", "view_a_count": 10, "view_b_count": 11}) + "\n",
+                encoding="utf-8",
+            )
+            (case_dir / "persistence" / "persistence.json").write_text(
+                json.dumps({
+                    "items": [
+                        {"path": "/etc/cron.d/evil", "kind": "cron_d", "suspicious": True, "content": "/tmp/beacon"},
+                        {"path": "/root/.ssh/authorized_keys", "kind": "ssh_authorized_keys", "forced_command": True, "content": "command=/tmp/beacon"},
+                        {"path": "/etc/sudoers.d/backdoor", "kind": "sudoers", "permissive_mode": True},
+                    ]
+                }),
+                encoding="utf-8",
+            )
+
+            base_report = {
+                "case_id": "chain-test",
+                "source": "case",
+                "artifact_count": 3,
+                "integrity": {"manifest": {"valid": True, "signature": {"valid": True}}, "custody": {"valid": True}},
+                "summary": {"sigma_detections": 1, "yara_detections": 0, "correlation_leads": 0, "timeline_entries": 0},
+                "processes": [{
+                    "pid": 999,
+                    "ppid": 1,
+                    "comm": "beacon",
+                    "exe_path": "/tmp/beacon (deleted)",
+                    "consistency": "CONSISTENT",
+                    "flags": {"exe_deleted": True, "exe_memfd": False, "exec_from_tmp_or_shm": True, "anon_rwx_count": 1, "env_ld_preload": True, "env_hist_evasion": True},
+                }],
+                "findings": [
+                    {"id": "M3-SIGMA-VOLATILE-001", "severity": "HIGH", "title": "Deleted exe", "evidence": {"pid": 999, "path": "/tmp/beacon (deleted)"}},
+                    {"id": "NOISE-RULE", "severity": "LOW", "title": "Muted noise", "path": "/usr/local/bin/agent"},
+                ],
+                "timeline": [],
+            }
+
+            allow_file = case_dir / "allow.yaml"
+            allow_file.write_text(json.dumps({"ignored_rule_ids": ["NOISE-RULE"]}), encoding="utf-8")
+
+            enriched = enrich_and_rank_report(base_report, case_dir, allow_file)
+            chain_ids = {c["id"] for c in enriched["attack_chains"]}
+            self.assertIn("CHAIN-PROC-SOCK-PERSIST", chain_ids)
+            self.assertIn("CHAIN-AUTH-PRIVESC", chain_ids)
+            self.assertIn("CHAIN-EVASION-IMPLANT", chain_ids)
+            self.assertEqual(enriched["muted_by_allowlist"], 1)
+            self.assertGreaterEqual(enriched["overall_risk_score"], 90)
+            self.assertEqual(enriched["overall_verdict"], "CRITICAL RISK")
+
+            html_doc = render_html(enriched)
+            self.assertIn("default-src 'none'", html_doc)
+            self.assertIn("CHAIN-PROC-SOCK-PERSIST", html_doc)
+
+            cert_html = render_bsa_s63_html(enriched, manifest={"case_id": "chain-test", "bundle_id": "bnd_1"})
+            self.assertIn("Section 63", cert_html)
+            self.assertIn("default-src 'none'", cert_html)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
