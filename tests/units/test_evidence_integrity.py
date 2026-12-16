@@ -127,6 +127,14 @@ class TestEvidenceIntegrity(unittest.TestCase):
 
             # Create a zero-byte auth.log to flag ZERO_BYTE_LOG
             (root / "var/log/auth.log").write_bytes(b"")
+            (root / "var/log/lastlog").write_bytes(b"")
+            for rel in ("tmp", "var/tmp", "dev/shm"):
+                directory = root / rel
+                directory.mkdir(parents=True, exist_ok=True)
+                directory.chmod(0o1777)
+            public_dir = root / "public"
+            public_dir.mkdir()
+            public_dir.chmod(0o777)
 
             # Create minimal dpkg status file
             (root / "var/lib/dpkg/status").write_text(
@@ -143,9 +151,17 @@ class TestEvidenceIntegrity(unittest.TestCase):
             self.assertEqual(symlink_records[0]["status"], "SYMLINK_SKIPPED")
             self.assertFalse(stat.S_ISREG(os.lstat(symlink_job).st_mode))
 
-            logs = collect_logs_and_files(root)
+            logs = collect_logs_and_files(root, extra_watch_paths=[public_dir])
             self.assertEqual(logs["schema_version"], "1.0.0")
             self.assertEqual(logs["summary"]["zero_byte_logs"], 1)
+            lastlog = next(item for item in logs["logs"] if item["kind"] == "lastlog")
+            self.assertFalse(lastlog["meta"]["zero_byte_anomaly"])
+            self.assertTrue(lastlog["meta"]["empty_may_be_expected"])
+            for check in logs["file_metadata_checks"]:
+                if check["path"] in {str(root / "tmp"), str(root / "var/tmp"), str(root / "dev/shm")}:
+                    self.assertNotIn("WORLD_WRITABLE", check["anomalies"])
+            public_check = next(check for check in logs["file_metadata_checks"] if check["path"] == str(public_dir))
+            self.assertIn("WORLD_WRITABLE", public_check["anomalies"])
 
             pkgs = collect_packages(root, verify_dpkg_hashes=False)
             self.assertEqual(pkgs["schema_version"], "1.0.0")

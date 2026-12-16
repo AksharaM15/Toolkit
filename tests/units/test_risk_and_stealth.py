@@ -12,13 +12,52 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
-from analysis.risk_and_chains import enrich_and_rank_report  # noqa: E402
+from analysis.risk_and_chains import (  # noqa: E402
+    build_attack_chains,
+    compute_risk_score,
+    enrich_and_rank_report,
+)
+from analysis.correlate import correlate_findings  # noqa: E402
 from collectors.stealth import collect_stealth_indicators  # noqa: E402
 from exports.bsa_s63 import render_bsa_s63_html  # noqa: E402
 from reporting.report import render_html  # noqa: E402
 
 
 class TestRiskChainsAndStealth(unittest.TestCase):
+    def test_weak_log_signal_does_not_create_attack_chain_or_high_risk_score(self) -> None:
+        extra = {
+            "crossview": [],
+            "log_items": [{"path": "/var/log/lastlog", "meta": {"zero_byte_anomaly": True}}],
+            "stealth_items": [],
+        }
+        chains = build_attack_chains([], extra, [{"id": "M3-SIGMA-TIMESTOMP-001"}])
+        self.assertEqual(chains, [])
+        self.assertLessEqual(compute_risk_score("MEDIUM", "HIGH", "CONSISTENT"), 64)
+
+    def test_normal_empty_session_log_and_sticky_temp_dirs_are_not_leads(self) -> None:
+        leads = correlate_findings(logs_and_files_data={
+            "logs": [{
+                "kind": "lastlog",
+                "path": "/var/log/lastlog",
+                "meta": {"zero_byte_anomaly": True},
+            }],
+            "file_metadata_checks": [{
+                "path": "/tmp",
+                "mode": "0o1777",
+                "anomalies": ["WORLD_WRITABLE"],
+            }],
+        })
+        self.assertEqual(leads, [])
+
+    def test_evasion_chain_requires_separate_evasion_and_implant_evidence(self) -> None:
+        extra = {"crossview": [], "log_items": [], "stealth_items": []}
+        evasive = {"pid": 10, "flags": {"env_ld_preload": True}}
+        implant = {"pid": 11, "flags": {"exe_deleted": True}}
+        same_process = {"pid": 10, "flags": {"env_ld_preload": True, "exe_deleted": True}}
+        self.assertEqual(build_attack_chains([evasive], extra, []), [])
+        self.assertEqual(build_attack_chains([same_process], extra, []), [])
+        self.assertEqual(len(build_attack_chains([evasive, implant], extra, [])), 1)
+
     def test_stealth_collectors_detect_history_dns_webshell_and_docker(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
