@@ -1,0 +1,235 @@
+"""Collector for authentication/session logs, journald paths, and file/timestamp anomalies."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import stat
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _iso_from_ts(ts: float) -> str:
+    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _safe_lstat(path: Path) -> os.stat_result | None:
+    try:
+        return os.lstat(path)
+    except OSError:
+        return None
+
+
+def _hash_file_capped(path: Path, max_bytes: int = 32 * 1024 * 1024) -> tuple[str | None, int, str, dict[str, Any]]:
+    """
+    Read file safely using O_NOFOLLOW + O_NOATIME fallback, returning
+    (sha256_hex, bytes_read, status, stat_comparison).
+    """
+    st_before = _safe_lstat(path)
+    if st_before is None:
+        return None, 0, "MISSING", {}
+    if stat.S_ISLNK(st_before.st_mode):
+        return None, 0, "SYMLINK_SKIPPED", {"mode": oct(stat.S_IMODE(st_before.st_mode))}
+    if not stat.S_ISREG(st_before.st_mode):
+        return None, 0, "NON_REGULAR_SKIPPED", {"mode": oct(stat.S_IMODE(st_before.st_mode))}
+    if st_before.st_size > max_bytes:
+        return None, 0, "SIZE_CAP_EXCEEDED", {"size_bytes": st_before.st_size, "max_bytes": max_bytes}
+
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    noatime = getattr(os, "O_NOATIME", 0)
+    fd: int | None = None
+    hasher = hashlib.sha256()
+    bytes_read = 0
+    atime_preserved = False
+
+    try:
+        try:
+            fd = os.open(path, flags | noatime)
+            atime_preserved = True
+        except OSError:
+            fd = os.open(path, flags)
+
+        with os.fdopen(fd, "rb") as f:
+            fd = None
+            while True:
+                chunk = f.read(65536)
+                if not chunk:
+                    break
+                bytes_read += len(chunk)
+                if bytes_read > max_bytes:
+                    return None, bytes_read, "SIZE_CAP_EXCEEDED", {"max_bytes": max_bytes}
+                hasher.update(chunk)
+    except PermissionError:
+        return None, 0, "PERMISSION_DENIED", {"size_bytes": st_before.st_size}
+    except OSError as exc:
+        return None, 0, f"ERROR:{exc.errno or exc}", {"size_bytes": st_before.st_size}
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    st_after = _safe_lstat(path)
+    raced = False
+    if st_after is not None and (
+        st_after.st_ino != st_before.st_ino
+        or st_after.st_size != st_before.st_size
+        or st_after.st_mtime_ns != st_before.st_mtime_ns
+        or st_after.st_ctime_ns != st_before.st_ctime_ns
+    ):
+        raced = True
+
+    meta = {
+        "size_bytes": st_before.st_size,
+        "uid": st_before.st_uid,
+        "gid": st_before.st_gid,
+        "mode": oct(stat.S_IMODE(st_before.st_mode)),
+        "ino": st_before.st_ino,
+        "dev": st_before.st_dev,
+        "atime_preserved": atime_preserved,
+        "atime_utc": _iso_from_ts(st_before.st_atime),
+        "mtime_utc": _iso_from_ts(st_before.st_mtime),
+        "ctime_utc": _iso_from_ts(st_before.st_ctime),
+        "zero_byte_anomaly": st_before.st_size == 0,
+        "raced_during_read": raced,
+    }
+    return hasher.hexdigest(), bytes_read, "RACED" if raced else "OK", meta
+
+
+def inspect_file_metadata(paths: list[str | Path], root_path: str | Path = "/") -> list[dict[str, Any]]:
+    """Inspect file metadata and flag timestamp/permission anomalies (e.g., mtime > ctime)."""
+    root = Path(root_path)
+    findings: list[dict[str, Any]] = []
+    for raw_p in paths:
+        p = Path(raw_p)
+        if not p.is_absolute():
+            p = root / p
+        st = _safe_lstat(p)
+        if st is None:
+            findings.append({"path": str(p), "status": "MISSING"})
+            continue
+
+        anomalies: list[str] = []
+        if st.st_mtime_ns > st.st_ctime_ns:
+            anomalies.append("MTIME_AFTER_CTIME")
+        mode = stat.S_IMODE(st.st_mode)
+        if mode & stat.S_ISUID:
+            anomalies.append("SUID_BIT")
+        if mode & stat.S_ISGID:
+            anomalies.append("SGID_BIT")
+        if mode & 0o002:
+            anomalies.append("WORLD_WRITABLE")
+
+        findings.append({
+            "path": str(p),
+            "status": "OK",
+            "size_bytes": st.st_size,
+            "uid": st.st_uid,
+            "gid": st.st_gid,
+            "mode": oct(mode),
+            "ino": st.st_ino,
+            "atime_utc": _iso_from_ts(st.st_atime),
+            "mtime_utc": _iso_from_ts(st.st_mtime),
+            "ctime_utc": _iso_from_ts(st.st_ctime),
+            "anomalies": anomalies,
+        })
+    return findings
+
+
+def collect_logs_and_files(
+    root_path: str | Path = "/",
+    extra_watch_paths: list[str | Path] | None = None,
+) -> dict[str, Any]:
+    """Collect auth/session logs, journald inventory, and file timestamp anomaly checks."""
+    root = Path(root_path)
+    log_candidates: list[tuple[str, Path]] = [
+        ("auth_log", root / "var/log/auth.log"),
+        ("secure_log", root / "var/log/secure"),
+        ("wtmp", root / "var/log/wtmp"),
+        ("btmp", root / "var/log/btmp"),
+        ("utmp_run", root / "run/utmp"),
+        ("utmp_var_run", root / "var/run/utmp"),
+    ]
+
+    log_dir = root / "var/log"
+    if log_dir.is_dir():
+        try:
+            for name in sorted(os.listdir(log_dir)):
+                if name.startswith(("auth.log.", "secure.", "wtmp.", "btmp.")):
+                    log_candidates.append(("rotated_log", log_dir / name))
+        except OSError:
+            pass
+
+    journal_files: list[dict[str, Any]] = []
+    for jkind, jroot in [
+        ("journal_var", root / "var/log/journal"),
+        ("journal_run", root / "run/log/journal"),
+    ]:
+        if jroot.is_dir():
+            for cur_root, _dirs, files in os.walk(jroot):
+                for fname in sorted(files):
+                    if ".journal" in fname:
+                        jp = Path(cur_root) / fname
+                        st = _safe_lstat(jp)
+                        if st is not None:
+                            journal_files.append({
+                                "kind": jkind,
+                                "path": str(jp),
+                                "size_bytes": st.st_size,
+                                "ino": st.st_ino,
+                                "mtime_utc": _iso_from_ts(st.st_mtime),
+                                "ctime_utc": _iso_from_ts(st.st_ctime),
+                            })
+
+    log_records: list[dict[str, Any]] = []
+    for kind, p in log_candidates:
+        digest, nbytes, status, meta = _hash_file_capped(p)
+        if status == "MISSING" and kind in ("rotated_log",):
+            continue
+        log_records.append({
+            "category": "logs",
+            "kind": kind,
+            "path": str(p),
+            "status": status,
+            "bytes_hashed": nbytes,
+            "sha256": digest,
+            "meta": meta,
+        })
+
+    default_watch = [
+        root / "etc/passwd",
+        root / "etc/shadow",
+        root / "etc/sudoers",
+        root / "tmp",
+        root / "var/tmp",
+        root / "dev/shm",
+    ]
+    if extra_watch_paths:
+        default_watch.extend(extra_watch_paths)
+
+    metadata_checks = inspect_file_metadata(default_watch, root_path=root)
+
+    return {
+        "collector": "logs_and_files",
+        "collected_at_utc": _utc_now_iso(),
+        "root_path": str(root),
+        "summary": {
+            "log_entries": len(log_records),
+            "journal_files": len(journal_files),
+            "zero_byte_logs": sum(
+                1 for r in log_records if r.get("meta", {}).get("zero_byte_anomaly")
+            ),
+            "metadata_anomalies": sum(
+                1 for m in metadata_checks if m.get("anomalies")
+            ),
+        },
+        "logs": log_records,
+        "journal_files": journal_files,
+        "file_metadata_checks": metadata_checks,
+    }
