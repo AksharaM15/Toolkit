@@ -144,35 +144,125 @@ toolkit export ./cases/case-001 --format stix|navigator|plaso
 Every bundle follows the canonical layout locked in [docs/evidence-format.md](docs/evidence-format.md), anchored by root [manifest.json](manifest.json) (`schema_version: "1.0.0"`) and [custody.jsonl](custody.jsonl):
 
 ```text
-Toolkit/
-├── manifest.json                         # Frozen canonical bundle manifest contract (v1.0.0)
-├── custody.jsonl                         # Hash-linked chain-of-custody log format
-├── evidence/                             # Member 2: manifest builder, deterministic tar, Ed25519 sign/verify
-├── transport/                            # Member 2: hardened SSH stdout streaming
-├── schemas/                              # Locked JSON Schemas (Draft 2020-12)
-│   ├── host_info.schema.json
-│   ├── impact_ledger.schema.json
-│   ├── volatile_process.schema.json
-│   ├── volatile_socket.schema.json
-│   └── crossview_check.schema.json
-├── collector-c/                          # Member 1: Static C target collector, benchmarks & ptrace/preload probes
-│   ├── Makefile
-│   ├── include/toolkit.h
-│   ├── src/{main,sha256,safe_io,sandbox,impact_ledger,collect_volatile,crossview,tar_stream}.c
-│   ├── bench/bench_syscalls.c
-│   └── tests/{ptrace_write_audit,fake_l3_preload,deleted_probe}.c
-├── tests/
-│   └── test_member1_e2e.py               # Member 1 + signing.py E2E & adversarial test suite
-├── docs/
-│   ├── evidence-format.md                # Locked archive layout & shared enums
-│   ├── kernel-compat-and-fallbacks.md    # Ubuntu LTS / kernel matrix & fallback rules
-│   └── benchmarks/day1-syscall-bench.json
-└── README.md
+toolkit/
+├── .gitignore                          # Git ignore rules for build artifacts, keys, local DBs, and test outputs
+├── README.md                           # Project overview, setup instructions, and architecture summary
+├── install.sh                          # Environment and dependency setup script
+├── pyproject.toml                      # Python packaging, dependencies, and tool configuration
+├── cli.py                              # Main CLI entry point for collection, verification, and analysis
+├── manifest.json                       # Evidence bundle manifest listing artifact hashes, sizes, and states
+├── custody.jsonl                       # Append-only, hash-chained chain-of-custody event log
+│
+├── collector-c/                        # Low-level Linux target collector written in C
+│   ├── Makefile                        # Build rules for the C collector and syscall benchmarks
+│   ├── bench/
+│   │   └── bench_syscalls.c            # Syscall performance and overhead benchmark utility
+│   ├── include/
+│   │   ├── sandbox.h                   # Sandboxing definitions and restrictions
+│   │   ├── crossview.h                 # Cross-view consistency check structures and declarations
+│   │   └── collector.h                 # Core collector types, flags, and shared definitions
+│   └── src/
+│       ├── main.c                      # C collector entry point and execution flow
+│       ├── sandbox.c                   # Read-only / restricted execution sandbox implementation
+│       ├── crossview.c                 # Multi-view checks to spot hidden/tampered system state
+│       ├── volatile.c                  # Volatile process and socket artifact collection
+│       ├── impact_ledger.c             # Acquisition impact and self-activity ledger logging
+│       └── tar_stream.c                # Streaming `.tar` archive output over stdout or file
+│
+├── evidence/                           # Evidence packaging, canonical manifests, signing, and custody
+│   ├── __init__.py                     # Package exports for evidence utilities
+│   ├── tar_builder.py                  # Deterministic `.tar` archive builder
+│   ├── manifest.py                     # Canonical manifest generation and artifact hashing
+│   ├── signing.py                      # Cryptographic signing and signature verification
+│   └── custody.py                      # Hash-chained `custody.jsonl` append and verification helpers
+│
+├── transport/                          # Safe evidence transfer from target hosts to workstation
+│   ├── __init__.py                     # Package exports for transport modules
+│   └── ssh_stream.py                   # Hardened SSH streaming client keeping `stdout` clean for data
+│
+├── collectors/                         # Host-level artifact collectors (persistence, logs/files, packages)
+│   ├── __init__.py                     # Package exports for collector modules
+│   ├── persistence.py                  # Cron/at jobs, systemd units, and SSH persistence artifacts
+│   ├── logs_and_files.py               # Auth/session logs, journald paths, and file/timestamp checks
+│   └── packages.py                     # Installed package inventory and integrity checks (`dpkg` / `rpm`)
+│
+├── store/                              # Local workstation storage for normalized evidence and findings
+│   ├── __init__.py                     # Package exports for storage layer
+│   └── sqlite_store.py                 # SQLite database schema and ingestion/query helpers
+│
+├── analysis/                           # Offline forensic analysis over collected data and custody logs
+│   ├── __init__.py                     # Package exports for analysis modules
+│   ├── timeline.py                     # Chronological UTC timeline builder across artifacts and custody
+│   ├── diff.py                         # Comparison between baseline and current snapshots
+│   └── correlate.py                    # Cross-artifact correlation for investigative leads
+│
+├── detection/                          # Rule-based scanning and event/log replay
+│   ├── __init__.py                     # Package exports for detection modules
+│   ├── sigma_engine.py                 # Sigma rule evaluation engine
+│   ├── yara_scanner.py                 # YARA rule scanning over collected files/artifacts
+│   └── replay.py                       # Replay of collected events/artifacts against detection logic
+│
+├── tui/                                # Interactive terminal user interface for triage and inspection
+│   ├── __init__.py                     # Package exports for TUI application
+│   ├── app.py                          # Main TUI application controller
+│   └── views/
+│       ├── triage.py                   # High-level case triage view
+│       ├── findings.py                 # Findings and detection hits view
+│       ├── process_tree.py             # Process hierarchy/tree inspection view
+│       └── proof.py                    # Evidence hash, consistency, and custody proof view
+│
+├── exports/                            # Interoperability exporters for external formats and tools
+│   ├── __init__.py                     # Package exports for exporters
+│   ├── stix_export.py                  # STIX format exporter
+│   ├── navigator_export.py             # ATT&CK Navigator layer exporter
+│   ├── plaso_export.py                 # Plaso / super-timeline format exporter
+│   └── bsa_s63.py                      # BSA s63 / structured evidence export helper
+│
+├── reporting/                          # Human-readable investigation reporting
+│   ├── __init__.py                     # Package exports for reporting
+│   └── report.py                       # Case report generator
+│
+├── rules/                              # Detection rule sets
+│   ├── sigma/                          # Sigma detection rules directory
+│   └── yara/                           # YARA detection rules directory
+│
+├── profiles/                           # Collection profiles controlling scope and depth
+│   ├── quick.yaml                      # Fast triage collection profile
+│   ├── standard.yaml                   # Default balanced collection profile
+│   ├── full.yaml                       # Comprehensive collection profile
+│   └── targeted.yaml                   # Focused collection profile for specific artifacts/indicators
+│
+├── schemas/                            # JSON Schemas validating collector outputs
+│   ├── crossview_check.schema.json     # Schema for cross-view consistency check records
+│   ├── host_info.schema.json           # Schema for target host metadata
+│   ├── impact_ledger.schema.json       # Schema for acquisition impact ledger entries
+│   ├── volatile_process.schema.json    # Schema for volatile process records
+│   └── volatile_socket.schema.json     # Schema for volatile network socket records
+│
+├── lab/                                # Test lab setups, ground truth, and benchmarks
+│   ├── ground_truth.yaml               # Expected artifacts/anomalies for test scenarios
+│   ├── setup_tier1_ctf.sh              # Tier 1 lab setup script
+│   ├── setup_tier2_evasion.sh          # Tier 2 evasion scenario setup script
+│   ├── setup_tier3_preload.sh          # Tier 3 preload scenario setup script
+│   ├── setup_tier4_kernel.sh           # Tier 4 kernel scenario setup script
+│   └── benchmark.sh                    # Lab benchmark runner script
+│
+├── tests/                              # Automated test suites
+│   ├── unit/
+│   │   └── test_evidence_integrity.py  # Unit tests for custody chains, transport validation, and collectors
+│   ├── fuzz/                           # Fuzz tests for parsers, archives, and custody verification
+│   ├── adversarial/                    # Adversarial edge-case and security tests
+│   └── vm_ci/                          # VM / container integration tests
+│
+└── docs/                               # Project documentation and benchmark results
+    ├── evidence-format.md              # Evidence bundle layout, schemas, and integrity rules
+    ├── kernel-compat-and-fallbacks.md  # Kernel compatibility notes and fallback behavior
+    ├── architecture.md                 # System architecture overview
+    ├── threat-model.md                 # Threat model and trust boundaries
+    ├── limitations.md                  # Known operational and forensic limitations
+    └── benchmarks/
+        └── day1-syscall-bench.json     # Day 1 syscall benchmark results
 ```
-
-*(Upcoming directories: `analyzer/`, `lab/`, `install.sh`, plus Member 2 persistence/log/package collectors.)*
-
----
 
 ## 7. 5-Day Execution Plan & Team Split
 
