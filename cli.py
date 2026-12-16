@@ -546,7 +546,10 @@ def _cmd_report(args: argparse.Namespace) -> int:
         out_p = Path(args.output).resolve()
         out_p.parent.mkdir(parents=True, exist_ok=True)
         out_p.write_text(out + "\n", encoding="utf-8")
-        print(f"{_c('1;32', '[+] Report saved:')} file://{out_p}")
+        uri = f"file://{out_p}"
+        print(f"{_c('1;32', '[+] Report saved:')} {uri}")
+        if getattr(args, "open_browser", False) and args.format == "html":
+            subprocess.Popen(["xdg-open", uri], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     else:
         print(out)
     return 0
@@ -586,7 +589,10 @@ def _cmd_certificate(args: argparse.Namespace) -> int:
         out_p = Path(args.output).resolve()
         out_p.parent.mkdir(parents=True, exist_ok=True)
         out_p.write_text(cert, encoding="utf-8")
-        print(f"{_c('1;32', '[+] BSA Section 63 certificate saved:')} file://{out_p}")
+        uri = f"file://{out_p}"
+        print(f"{_c('1;32', '[+] BSA Section 63 certificate saved:')} {uri}")
+        if getattr(args, "open_browser", False) and args.format == "html":
+            subprocess.Popen(["xdg-open", uri], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     else:
         print(cert)
     return 0
@@ -601,8 +607,11 @@ def _cmd_demo(args: argparse.Namespace) -> int:
     return subprocess.run(cmd).returncode
 
 
-def _cmd_benchmark(_args: argparse.Namespace) -> int:
-    return subprocess.run([str(LAB_DIR / "benchmark.sh")]).returncode
+def _cmd_benchmark(args: argparse.Namespace) -> int:
+    cmd = [str(LAB_DIR / "benchmark.sh")]
+    if getattr(args, "json", False):
+        cmd.append("--json")
+    return subprocess.run(cmd).returncode
 
 
 def _cmd_lab_status(_args: argparse.Namespace) -> int:
@@ -733,6 +742,7 @@ def build_parser() -> argparse.ArgumentParser:
     rep.add_argument("case")
     rep.add_argument("--format", default="markdown", choices=["text", "json", "markdown", "html"])
     rep.add_argument("--redact-secrets", action="store_true")
+    rep.add_argument("--open", action="store_true", dest="open_browser", help="Open saved HTML report in browser")
     rep.add_argument("--public-key")
     rep.add_argument("--allowlist")
     rep.add_argument("--output")
@@ -750,6 +760,7 @@ def build_parser() -> argparse.ArgumentParser:
     ct.add_argument("case")
     ct.add_argument("--template", default="bsa-s63", choices=["bsa-s63"])
     ct.add_argument("--format", default="markdown", choices=["markdown", "html"])
+    ct.add_argument("--open", action="store_true", dest="open_browser", help="Open saved HTML certificate in browser")
     ct.add_argument("--public-key")
     ct.add_argument("--allowlist")
     ct.add_argument("--output")
@@ -760,7 +771,9 @@ def build_parser() -> argparse.ArgumentParser:
     dm.add_argument("--output")
     dm.set_defaults(func=_cmd_demo)
 
-    sub.add_parser("benchmark").set_defaults(func=_cmd_benchmark)
+    bm = sub.add_parser("benchmark")
+    bm.add_argument("--json", action="store_true")
+    bm.set_defaults(func=_cmd_benchmark)
 
     lb = sub.add_parser("lab")
     lb_sub = lb.add_subparsers(dest="lab_cmd", required=True)

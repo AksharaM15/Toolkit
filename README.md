@@ -120,7 +120,7 @@ toolkit doctor
 | `toolkit findings <case>` | Lists all ranked Sigma, YARA, stealth, and attack-chain findings with plain-English explanations & next actions. |
 | `toolkit process-tree <case>` | Highlights flagged/deleted/evasive processes at the top, followed by the full parent-child tree. |
 | `toolkit timeline <case>` | Displays the chronological UTC timeline across persistence, logs, metadata checks, and custody events. |
-| `toolkit tui <case>` | Launches the colorized 4-screen curses terminal UI (`1` Triage, `2` Findings, `3` Processes, `4` Proof & Cross-View; `Tab`/arrows/scroll, `q` quit). |
+| `toolkit tui <case>` | Launches the colorized 4-screen curses terminal UI (`1`–`4` tabs, `j`/`k` scroll, `w` open HTML web report in browser, `c` open BSA certificate in browser, `q` quit). |
 | `toolkit diff <baseline> <current>` | Compares a clean baseline snapshot against a suspect snapshot for added/modified/removed persistence, packages, and file metadata. |
 | `toolkit replay <case>` | Re-evaluates a `.tar` or case directory deterministically against Sigma and YARA rules without modifying or extracting files. |
 
@@ -133,36 +133,51 @@ toolkit doctor
 
 ---
 
-## 6. Pre-Incident Lab & Verification (Testing Safely Before Any Real Incident)
+## 6. Self-Check, Verification & Live Walkthrough (Pre-Incident Lab)
 
-Before using `toolkit` on a real server, you can validate every guardrail, evasion check, and detection pipeline safely.
+Anyone reviewing or evaluating `toolkit` can verify every security guardrail, rootkit bypass, cryptographic proof, and detection rule in under 2 minutes—**safely in `/tmp` without altering the host OS**.
 
-### Option A: Safe Local Live Demo (Zero Host Changes — Works on Any Linux Box)
+### Step 1 — Workstation Readiness Check
 ```bash
-# Run full live demo in /tmp and clean up automatically:
-toolkit demo
+toolkit --help
+toolkit doctor
+```
+- **What we are checking:** Confirms the static C collector (`toolkit-collect-static`), `cryptography` (Ed25519), collection profiles, and Sigma/YARA rules are installed cleanly.
+- **Why it matters:** Ensures the analyst workstation is ready offline before touching an incident.
 
-# Or keep the generated demo case at /tmp/toolkit-demo to inspect with TUI/reports:
+### Step 2 — Live End-to-End Acquisition, Rootkit Bypass & Triage (`toolkit demo --keep`)
+```bash
 toolkit demo --keep
+```
+- **What is happening & what we are checking:**
+  1. **Kernel Sandbox & Write Refusal:** Verifies `PR_SET_NO_NEW_PRIVS`, `Landlock`, and `seccomp-bpf` read-only locks, and confirms `--output /var/tmp/...` is refused (`exit=3`) because its block device (`st_dev`) matches the host disk.
+  2. **Zero-Write Syscall Audit:** Traces every syscall via `ptrace_write_audit` to prove `open_write_count=0`, `write_non_stdio_count=0`, and `fs_mutate_count=0`.
+  3. **Live Deleted-Binary & `LD_PRELOAD` Attack Simulation:** Spawns a deleted `/tmp` executable with anonymous `RWX` memory and `HISTFILE=/dev/null`, plus a second process hidden from `libc` `ls /proc` by `LD_PRELOAD`.
+  4. **Bypass, Recovery & Corroborated Triage:** `toolkit-collect-static` bypasses `LD_PRELOAD` via raw syscalls, recovers the deleted binary from `/proc/<pid>/exe`, verifies SHA-256 + Ed25519 + `custody.jsonl`, and surfaces `CHAIN-EVASION-IMPLANT` + `M3-SIGMA-ENV-STEALTH-001` + `M3-SIGMA-VOLATILE-001` in the Top-5 Risk Ranker.
+- **Expected result:** All 5 steps print `[PASS]`, verdict shows `HIGH RISK`, and clickable `file:///tmp/toolkit-demo/report.html` + `file:///tmp/toolkit-demo/bsa_s63_certificate.html` links are generated.
+
+### Step 3 — Inspect Integrity, Interactive TUI & Web Views
+```bash
 toolkit verify /tmp/toolkit-demo
 toolkit triage /tmp/toolkit-demo
 toolkit tui /tmp/toolkit-demo
-toolkit report /tmp/toolkit-demo --format html --redact-secrets --output /tmp/demo_report.html
-toolkit certificate /tmp/toolkit-demo
 ```
-**Expected results from `toolkit demo`:**
-- `--dry-run` reports `no_new_privs=true`, `seccomp=true`, `landlock=true`.
-- Writing to `/var/tmp` is refused (`exit 3`) by the `st_dev` check.
-- `ptrace_write_audit` reports `open_write_count=0`, `write_non_stdio_count=0`, `fs_mutate_count=0` across ~148k syscalls.
-- `ls /proc` under `LD_PRELOAD` hides the test PID, while `toolkit-collect-static` captures it AND recovers the deleted `/tmp` RWX binary.
-- Ed25519 + SHA-256 verify returns `signature_valid=True, all_hashes_match=True`, and offline triage flags `HIGH M3-SIGMA-VOLATILE-001`.
+- **Inside the TUI (`toolkit tui /tmp/toolkit-demo`):**
+  - `1` **Triage:** Executive verdict, Risk Score (`0–100`), correlated attack chains, and Top 5 ranked threats with plain-English `Why:` and `Action:`.
+  - `2` **Findings:** Full ranked list of Sigma, YARA, stealth, and chain hits.
+  - `3` **Processes:** Flagged/deleted/evasive processes pinned at the top above the parent-child tree.
+  - `4` **Proof & CrossView:** Manifest/Ed25519/custody checks, all 5 cross-view checks, and the Forensic Impact Ledger.
+  - **`w` / `c` keys:** Directly generate and open the **Visual HTML Report** (`w`) or **Printable BSA Section 63 Certificate** (`c`) in your web browser (`file://`).
 
-### Option B: Performance Benchmarks & Automated Test Suites
+### Step 4 — Performance, Syscall Overhead & Blind Accuracy Benchmark (`toolkit benchmark`)
 ```bash
-# Syscall probe, quick/standard collection timing, ptrace audit & blind synthetic scoring:
 toolkit benchmark
+```
+- **What we are checking:** Measures `statx` vs `fstatat` speed, `seccomp-bpf` filter overhead, `Landlock` setup time, `O_NOATIME` `EPERM` fallback, `quick` vs `standard` runtime/size, `ptrace` zero-write count, and blind ground-truth scoring across clean + Tier L1–L3 cases.
+- **Expected result:** `quick` finishes in ~200–250 ms, `ptrace` reports 0 write violations, and blind detection scores `Precision: 1.00 | Recall: 1.00` (`FP=0, FN=0`). *(Pass `--json` for raw machine output.)*
 
-# Full 33-test automated suite (unit, E2E, adversarial, fuzz, CLI, stealth/chains):
+### Step 5 — Full Automated Test Suite (33 Tests)
+```bash
 python3 -m unittest \
   tests/test_member1_e2e.py \
   tests/units/test_evidence_integrity.py \
@@ -172,15 +187,13 @@ python3 -m unittest \
   tests/fuzz/test_parser_fuzz.py \
   tests/vm_ci/test_cli_end_to_end.py -v
 ```
-**Expected benchmark results:** `quick` completes in ~200–250 ms, `ptrace` reports 0 write violations, blind ground-truth scoring reports `precision=1.0`, `recall=1.0` (`fp=0, fn=0`), and all `31` tests pass.
+- **What we are checking:** Covers collector guardrails, hostile tar/JSONL fuzzing, custody tamper detection, stealth/DNS/webshell detectors, cross-domain chains, allowlist filtering, and the full CLI pipeline.
 
-### Option C: Disposable VM Attack Scenarios (Tier 1–4)
-**Precautions before running Tier scripts:**
-- **ONLY** run `setup_tier*.sh` inside an **isolated, disposable VM or container** (e.g., Ubuntu 22.04/24.04 LTS snapshot). Never run them on your analyst workstation or any production machine.
-- Every script refuses to run unless `--confirm-lab-vm` is explicitly passed, and supports `--cleanup` to revert planted artifacts.
+### Step 6 — Disposable VM Attack Testing (Optional, Isolated VM Only)
+**Precautions:** **ONLY** run `setup_tier*.sh` inside an **isolated, disposable VM or container** (never on your workstation or a production server). Scripts refuse to execute without `--confirm-lab-vm` and support `--cleanup`.
 
 ```bash
-# Inside your disposable Ubuntu LTS lab VM (as root):
+# Inside a disposable Ubuntu LTS lab VM (as root):
 sudo toolkit lab run-tier 1 --confirm-lab-vm   # Cron, systemd unit, SSH command=, deleted /tmp binary
 sudo toolkit lab run-tier 2 --confirm-lab-vm   # Zero-byte auth.log + timestomped file
 sudo toolkit lab run-tier 3 --confirm-lab-vm   # Userland LD_PRELOAD hiding test
@@ -195,5 +208,5 @@ sudo toolkit lab run-tier 1 --confirm-lab-vm --cleanup
 ## 7. Architecture Documentation & Team
 
 - Deep-dive docs: [docs/architecture.md](docs/architecture.md) · [docs/threat-model.md](docs/threat-model.md) · [docs/evidence-format.md](docs/evidence-format.md) · [docs/kernel-compat-and-fallbacks.md](docs/kernel-compat-and-fallbacks.md) · [docs/limitations.md](docs/limitations.md)
-- **Project:** Linux Host Forensics and Triage Toolkit for Compromised Servers (NCIIPC BCyber Internship — IIT Madras)
+- **Project:** Linux Host Forensics and Triage Toolkit for Compromised Servers (`toolkit`)
 - **Team:** Akshar Maheshwari, Om Chandra, Tusar Jha · **Mentor:** Aabhaas Singhal
