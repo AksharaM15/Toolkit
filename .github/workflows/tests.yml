@@ -20,7 +20,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install test dependency
-        run: python -m pip install "cryptography>=42.0"
+        run: python -m pip install -e .
       - name: Build collector and test helpers
         run: make -C collector-c all static test-helpers
       - name: Run unit tests

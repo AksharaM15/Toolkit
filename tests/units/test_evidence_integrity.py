@@ -18,6 +18,7 @@ from evidence.custody import (
     verify_custody_chain_jsonl,
 )
 from evidence.signing import generate_ed25519_keypair
+from evidence.manifest import canonicalize_manifest_bytes, jcs
 from transport.ssh_stream import (
     build_remote_collector_command,
     parse_ssh_target,
@@ -26,6 +27,11 @@ from transport.ssh_stream import (
 
 
 class TestEvidenceIntegrity(unittest.TestCase):
+    def test_jcs_dependency_uses_rfc8785_number_formatting(self) -> None:
+        if jcs is None:
+            self.skipTest("jcs dependency is installed by the supported project installer")
+        self.assertEqual(canonicalize_manifest_bytes({"n": 1e-6}), b'{"n":0.000001}')
+
     def test_verification_requires_every_integrity_layer(self) -> None:
         self.assertEqual(_verification_state(True, True, True), "VERIFIED")
         self.assertEqual(_verification_state(True, None, True), "INCOMPLETE")
