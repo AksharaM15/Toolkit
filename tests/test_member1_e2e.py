@@ -124,6 +124,7 @@ class TestMember1Collector(unittest.TestCase):
                     "--stdout",
                     "--manifest-out",
                     str(manifest_path),
+                    "--allow-same-dev",
                 ]
                 if os.geteuid() != 0:
                     cmd.append("--seccomp-only")
@@ -288,6 +289,7 @@ class TestMember1Collector(unittest.TestCase):
                     "--stdout",
                     "--manifest-out",
                     str(manifest_path),
+                    "--allow-same-dev",
                 ]
                 if os.geteuid() != 0:
                     cmd.append("--seccomp-only")
