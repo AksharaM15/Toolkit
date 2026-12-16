@@ -1,7 +1,10 @@
+from __future__ import annotations
+
 import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import Callable
 
 HOST_PATTERN = re.compile(r"^[A-Za-z0-9._-]+$")
 
