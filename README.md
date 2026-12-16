@@ -4,7 +4,7 @@ A read-only, kernel-sandboxed Linux incident response acquisition binary (`toolk
 
 Built for first responders who need volatile memory state, network sockets, persistence mechanisms, package integrity verification, and authentication logs from a suspected compromised Linux server—**without mutating target storage or trusting userland tools that an attacker may have hooked**.
 
-> **Project Status:** **Member 1 Static Collector & Cross-View Guardrails Complete (Days 1–5) + Member 2 Packaging/SSH Transport (`evidence/`, `transport/`) Ready** — `toolkit-collect-static` (kernel sandbox, `st_dev` guard, Impact Ledger, deleted/memfd exe recovery, all 5 cross-view checks, deterministic `ustar` `.tar` streaming) and `ptrace` / `LD_PRELOAD` / `signing.py` E2E tests are built and verified. Member 2 persistence/log/package collectors & timeline and Member 3 detection/TUI/blind VM lab are next.
+> **Project Status:** **Complete Prototype Ready Across All 3 Tracks** — Static C collector (`collector-c/bin/toolkit-collect-static`), Ed25519 + RFC 8785 + SHA-256 chain of custody (`evidence/`, `transport/`, `collectors/`, `store/`), Sigma/YARA offline replay + interactive TUI + STIX/ATT&CK/Plaso/BSA-s.63 exports (`detection/`, `tui/`, `exports/`, `reporting/`), unified `cli.py` (`install.sh` / `pyproject.toml`), and disposable lab + safe local live demo (`lab/`) are integrated and passing (`31/31` tests).
 
 ---
 
@@ -73,62 +73,62 @@ Use when SSH is down, firewalled, or responding via physical/KVM/hypervisor cons
 
 ## 4. How to Use It
 
-### Available Now (Static C Collector, Benchmarks & Validation Suite)
-
-Build and run the static C collector (`toolkit-collect-static`), run the Day 1 syscall benchmarks, and execute the Member 1 + `evidence/signing.py` validation suite:
+### Quick Start (Workstation Setup & Safe Live Demo)
 
 ```bash
-# Build static collector + syscall benchmark + ptrace/LD_PRELOAD test helpers
-cd collector-c
-make all static bench-static test-helpers
+# 1. Build static C collector & verify workstation dependencies (run ONLY on analyst workstation)
+./install.sh
 
-# Dry-run kernel capability & sandbox check
-./bin/toolkit-collect-static --dry-run
-
-# Stream deterministic .tar to stdout + write manifest.json sidecar (use sudo on target for full /proc/<pid>/exe access)
-./bin/toolkit-collect-static --profile standard --stdout --manifest-out /tmp/manifest.json > /tmp/case.tar
-
-# Run Day 1 syscall benchmark probe
-./bench/bench_syscalls_static --json
-
-# Run ptrace zero-write audit + deleted-exe/Ed25519/LD_PRELOAD/adversarial/Member 3 tests
-cd ..
-python3 -m unittest tests/test_member1_e2e.py tests/adversarial/test_collector_adversarial.py tests/units/test_member3_validation.py -v
-
-# Run safe zero-host-mutation end-to-end live demo (pass --keep to inspect in python3 -m tui.app)
+# 2. Run the safe zero-host-mutation end-to-end live demo (pass --keep to open in TUI afterwards)
 ./lab/run_safe_local_demo.sh
 
-# Run collector performance + ptrace + blind synthetic benchmark
+# 3. Run all unit, E2E, adversarial, and fuzz test suites (31 tests)
+python3 -m unittest \
+  tests/test_member1_e2e.py \
+  tests/units/test_evidence_integrity.py \
+  tests/units/test_member3_validation.py \
+  tests/adversarial/test_collector_adversarial.py \
+  tests/fuzz/test_parser_fuzz.py \
+  tests/vm_ci/test_cli_end_to_end.py -v
+
+# 4. Run collector performance + ptrace + blind ground-truth benchmark
 ./lab/benchmark.sh
 ```
 
 > **Disposable VM Lab Scripts:** `lab/setup_tier1_ctf.sh`, `lab/setup_tier2_evasion.sh`, `lab/setup_tier3_preload.sh`, and `lab/setup_tier4_kernel.sh` require `--confirm-lab-vm` (and support `--cleanup`) so they never run accidentally on an analyst workstation. See [docs/architecture.md](docs/architecture.md), [docs/threat-model.md](docs/threat-model.md), [docs/limitations.md](docs/limitations.md), and [docs/kernel-compat-and-fallbacks.md](docs/kernel-compat-and-fallbacks.md).
 
-### Target Workflow (Planned Across Days 2–5)
+### Unified CLI & Field Workflow
 
 ```bash
-# 1. Dry-run capability & sandbox check on target (USB mode)
-sudo /mnt/usb/toolkit-collect --dry-run
+# Health check & available collection profiles
+python3 cli.py doctor
+python3 cli.py profiles list
 
-# 2. Collect over hardened SSH into RAM (from analyst workstation)
-toolkit remote collect analyst@192.168.1.50 --profile quick --output ./cases/case-001 \
+# Local collection (add --seccomp-only if running unprivileged without sudo; use sudo on suspect hosts)
+python3 cli.py local collect --profile standard --output ./cases/case-001 \
     --examiner "Examiner Name" --authority "IR-2026-042" --tlp AMBER
 
-# 3. Or collect locally onto external USB media
-sudo /mnt/usb/toolkit-collect --profile standard --output /mnt/usb/cases/case-001 \
+# Or remote SSH RAM-streaming from analyst workstation
+python3 cli.py remote collect analyst@192.168.1.50 --profile quick --output ./cases/case-001 \
     --examiner "Examiner Name" --authority "IR-2026-042" --tlp AMBER
 
-# 4. Offline verification, 60-second triage & interactive TUI (workstation only)
-toolkit evidence verify ./cases/case-001
-toolkit triage ./cases/case-001
-toolkit tui ./cases/case-001
-toolkit timeline ./cases/case-001
-toolkit diff ./cases/baseline ./cases/case-001
-toolkit replay ./cases/case-001 --rules ./analyzer/rules/sigma/
+# Or standalone static USB collector directly on suspect host
+sudo /mnt/usb/toolkit-collect-static --dry-run
+sudo /mnt/usb/toolkit-collect-static --profile standard --output /mnt/usb/cases/case-001.tar \
+    --manifest-out /mnt/usb/cases/manifest.json --examiner "Examiner Name" --authority "IR-2026-042" --tlp AMBER
 
-# 5. Redacted reports & standards exports
-toolkit report ./cases/case-001 --format markdown --redact-secrets
-toolkit export ./cases/case-001 --format stix|navigator|plaso
+# Offline verification, 60-second triage & interactive TUI (workstation only)
+python3 cli.py evidence verify ./cases/case-001
+python3 cli.py triage ./cases/case-001
+python3 cli.py tui ./cases/case-001
+python3 cli.py timeline ./cases/case-001
+python3 cli.py diff ./cases/baseline ./cases/case-001
+python3 cli.py replay ./cases/case-001 --sigma-rules ./rules/sigma/
+
+# Redacted reports, standards exports & BSA Section 63 draft certificate
+python3 cli.py report ./cases/case-001 --format html --redact-secrets --output ./case-001.html
+python3 cli.py export ./cases/case-001 --format stix|navigator|plaso
+python3 cli.py certificate ./cases/case-001 --template bsa-s63
 ```
 
 ---
