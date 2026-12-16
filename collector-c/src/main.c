@@ -210,19 +210,44 @@ int main(int argc, char **argv) {
     size_t proc_socks_count = 0;
 
     fprintf(stderr, "[2/5] Collecting volatile state (/proc, namespaces, deleted/memfd exes, sockets)...\n");
-    tk_collect_volatile(&cfg, &host, &sb, &bundle, &ledger,
-                        procs, &procs_count, proc_socks, &proc_socks_count);
+    if (tk_collect_volatile(&cfg, &host, &sb, &bundle, &ledger,
+                            procs, &procs_count, proc_socks, &proc_socks_count) != 0) {
+        fprintf(stderr, "[!] Volatile collection aborted (bundle exceeded --max-bytes=%zu)\n", cfg.max_bytes);
+        free(procs);
+        free(proc_socks);
+        tk_bundle_free(&bundle);
+        tk_buf_free(&ledger);
+        if (!cfg.to_stdout) syscall(SYS_close, out_fd);
+        if (manifest_fd >= 0) syscall(SYS_close, manifest_fd);
+        return 7;
+    }
 
     fprintf(stderr, "[3/5] Running 5 cross-view hidden-artifact checks...\n");
-    tk_run_crossview_checks(&cfg, &host, procs, procs_count,
-                            proc_socks, proc_socks_count, &bundle, &ledger);
+    if (tk_run_crossview_checks(&cfg, &host, procs, procs_count,
+                                proc_socks, proc_socks_count, &bundle, &ledger) != 0) {
+        fprintf(stderr, "[!] Cross-view collection aborted (bundle exceeded --max-bytes=%zu)\n", cfg.max_bytes);
+        free(procs);
+        free(proc_socks);
+        tk_bundle_free(&bundle);
+        tk_buf_free(&ledger);
+        if (!cfg.to_stdout) syscall(SYS_close, out_fd);
+        if (manifest_fd >= 0) syscall(SYS_close, manifest_fd);
+        return 7;
+    }
 
     free(procs);
     free(proc_socks);
 
     fprintf(stderr, "[4/5] Finalizing Forensic Impact Ledger (%zu artifacts)...\n", bundle.count + 1);
-    tk_bundle_add_buf(&bundle, "ledger/impact_ledger.jsonl", "ledger", &ledger,
-                      "CONSISTENT", sb.impact_level);
+    if (tk_bundle_add_buf(&bundle, "ledger/impact_ledger.jsonl", "ledger", &ledger,
+                          "CONSISTENT", sb.impact_level) != 0) {
+        fprintf(stderr, "[!] Ledger append aborted (bundle exceeded --max-bytes=%zu)\n", cfg.max_bytes);
+        tk_bundle_free(&bundle);
+        tk_buf_free(&ledger);
+        if (!cfg.to_stdout) syscall(SYS_close, out_fd);
+        if (manifest_fd >= 0) syscall(SYS_close, manifest_fd);
+        return 7;
+    }
     tk_buf_free(&ledger);
 
     tk_bundle_sort(&bundle);

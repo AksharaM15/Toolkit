@@ -582,9 +582,12 @@ int tk_run_crossview_checks(const tk_config_t *cfg,
     check_filesystem_crossview(&cv_buf);
     check_ebpf_crossview(&cv_buf);
 
-    tk_bundle_add_buf(bundle, "crossview/checks.jsonl", "crossview", &cv_buf,
-                      host->hidepid_restricted ? "PARTIAL" : "CONSISTENT",
-                      host->hidepid_restricted ? "DOCUMENTED_IMPACT" : "MINIMIZED_IMPACT");
+    if (tk_bundle_add_buf(bundle, "crossview/checks.jsonl", "crossview", &cv_buf,
+                          host->hidepid_restricted ? "PARTIAL" : "CONSISTENT",
+                          host->hidepid_restricted ? "DOCUMENTED_IMPACT" : "MINIMIZED_IMPACT") != 0) {
+        tk_buf_free(&cv_buf);
+        return -1;
+    }
     tk_ledger_log(ledger, "crossview_checks",
                   "/proc,/proc/net,/sys/module,AF_NETLINK,bpf",
                   "[\"getdents64\",\"statx\",\"socket(AF_NETLINK)\",\"bpf\"]",
