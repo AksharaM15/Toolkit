@@ -12,6 +12,13 @@ from pathlib import Path
 from typing import Any
 
 from analysis.correlate import correlate_findings
+from detection.replay import ReplayError, replay_case
+from lab.score_ground_truth import score_cases
+from exports.navigator_export import build_navigator_layer
+from exports.plaso_export import export_jsonl as export_plaso_jsonl
+from exports.stix_export import build_stix_bundle
+from reporting.report import render_markdown
+from tui.views.findings import render as render_findings
 
 ROOT = Path(__file__).resolve().parents[2]
 GROUND_TRUTH = ROOT / "lab" / "ground_truth.yaml"
@@ -97,16 +104,19 @@ class TestMember3GroundTruth(unittest.TestCase):
         cases = self.ground_truth["cases"]
         ids = [case["id"] for case in cases]
         self.assertEqual(len(ids), len(set(ids)))
-        self.assertEqual(len(cases), 4)
+        self.assertGreaterEqual(len(cases), 6)
+        self.assertEqual({case["level"] for case in cases}, {1, 2, 3})
         for case in cases:
             with self.subTest(case=case["id"]):
-                self.assertEqual(case["level"], 1)
                 self.assertTrue(case["name"])
                 self.assertTrue(case["rationale"])
                 self.assertIn("expected_evidence", case)
                 self.assertIn("expected", case)
+                fixture = ROOT / case["fixture"]
                 if case["fixture"].startswith("tests/"):
-                    self.assertTrue((ROOT / case["fixture"]).exists(), case["fixture"])
+                    self.assertTrue(fixture.exists(), case["fixture"])
+                if case.get("scored"):
+                    self.assertTrue(fixture.exists(), case["fixture"])
 
     def test_clean_baseline_has_no_correlation_leads(self) -> None:
         fixture = _load_json(FIXTURE_ROOT / "clean" / "persistence.json")
@@ -121,6 +131,116 @@ class TestMember3GroundTruth(unittest.TestCase):
         self.assertEqual([lead["type"] for lead in first], ["PERSISTENCE_LEAD"])
         self.assertEqual(first[0]["severity"], "HIGH")
         self.assertEqual(first[0]["reasons"], ["SUSPICIOUS_COMMAND_PATTERN"])
+
+    def test_replay_is_deterministic_and_finds_level_one_indicators(self) -> None:
+        fixture = FIXTURE_ROOT / "suspicious" / "persistence.json"
+        first = replay_case(fixture)
+        second = replay_case(fixture)
+        self.assertEqual(first, second)
+        self.assertEqual(
+            {finding.get("id", finding.get("type")) for finding in first["findings"]},
+            {"M3-SIGMA-PERSIST-001", "M3_YARA_SUSPICIOUS_DOWNLOAD", "PERSISTENCE_LEAD"},
+        )
+
+    def test_tier_two_and_tier_three_rules_match_ground_truth(self) -> None:
+        tier2 = replay_case(FIXTURE_ROOT / "tier2")
+        tier3 = replay_case(FIXTURE_ROOT / "tier3")
+        self.assertIn("M3-SIGMA-CROSSVIEW-001", {item.get("id") for item in tier2["findings"]})
+        self.assertIn("PACKAGE_HASH_MISMATCH", {item.get("type") for item in tier2["findings"]})
+        self.assertIn("M3-SIGMA-VOLATILE-001", {item.get("id") for item in tier3["findings"]})
+
+    def test_blind_ground_truth_runner_reports_day_five_metrics(self) -> None:
+        result = score_cases(blind=True)
+        self.assertEqual(result["summary"]["scored_cases"], 4)
+        self.assertEqual(result["summary"]["fp"], 0)
+        self.assertEqual(result["summary"]["fn"], 0)
+        self.assertEqual(result["summary"]["tn"], 1)
+        self.assertEqual(result["summary"]["recall"], 1.0)
+
+    def test_reports_and_interoperability_exports_are_stable(self) -> None:
+        report = replay_case(FIXTURE_ROOT / "tier2")
+        navigator = build_navigator_layer(report)
+        stix = build_stix_bundle(report)
+        self.assertEqual(navigator, build_navigator_layer(report))
+        self.assertEqual(stix, build_stix_bundle(report))
+        self.assertEqual([item["techniqueID"] for item in navigator["techniques"]], ["T1014"])
+        self.assertEqual(stix["type"], "bundle")
+        self.assertEqual(export_plaso_jsonl(report), export_plaso_jsonl(report))
+        self.assertIn("M3-SIGMA-CROSSVIEW-001", render_markdown(report))
+        self.assertTrue(render_findings(report))
+
+    def test_replay_checks_manifest_artifact_hash(self) -> None:
+        import hashlib
+        import io
+        import tarfile
+
+        payload = b'{"items":[]}'
+        manifest = json.dumps({
+            "case_id": "hash-check",
+            "artifacts": [{"path": "persistence.json", "sha256": hashlib.sha256(payload).hexdigest()}],
+        }, sort_keys=True).encode()
+        with tempfile.TemporaryDirectory(prefix="member3-manifest-") as tmp:
+            archive_path = Path(tmp) / "case.tar"
+            with tarfile.open(archive_path, "w") as archive:
+                for name, data in (("manifest.json", manifest), ("persistence.json", payload)):
+                    member = tarfile.TarInfo(name)
+                    member.size = len(data)
+                    archive.addfile(member, io.BytesIO(data))
+            report = replay_case(archive_path)
+            self.assertTrue(report["integrity"]["manifest"]["valid"])
+            self.assertEqual(report["case_id"], "hash-check")
+
+    def test_replay_verifies_ed25519_manifest_signature_when_key_is_supplied(self) -> None:
+        import hashlib
+        import io
+        import tarfile
+
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        payload = b'{"items":[]}'
+        manifest_obj = {
+            "case_id": "signed-case",
+            "artifacts": [{"path": "persistence.json", "sha256": hashlib.sha256(payload).hexdigest()}],
+        }
+        manifest = json.dumps(manifest_obj, sort_keys=True, separators=(",", ":")).encode()
+        try:
+            import jcs
+
+            canonical = jcs.canonicalize(manifest_obj)
+        except ImportError:
+            canonical = manifest
+        private = Ed25519PrivateKey.generate()
+        signature = private.sign(canonical)
+        public_key = private.public_key().public_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+        with tempfile.TemporaryDirectory(prefix="member3-signature-") as tmp:
+            archive_path = Path(tmp) / "signed.tar"
+            key_path = Path(tmp) / "public.pem"
+            key_path.write_bytes(public_key)
+            with tarfile.open(archive_path, "w") as archive:
+                for name, data in (("manifest.json", manifest), ("manifest.sig", signature), ("persistence.json", payload)):
+                    member = tarfile.TarInfo(name)
+                    member.size = len(data)
+                    archive.addfile(member, io.BytesIO(data))
+            report = replay_case(archive_path, public_key_path=key_path)
+            self.assertTrue(report["integrity"]["manifest"]["signature"]["valid"])
+
+    def test_replay_rejects_unsafe_tar_member_paths(self) -> None:
+        import io
+        import tarfile
+
+        with tempfile.TemporaryDirectory(prefix="member3-archive-") as tmp:
+            archive_path = Path(tmp) / "unsafe.tar"
+            with tarfile.open(archive_path, "w") as archive:
+                member = tarfile.TarInfo("../escape.json")
+                payload = b"{}"
+                member.size = len(payload)
+                archive.addfile(member, io.BytesIO(payload))
+            with self.assertRaises(ReplayError):
+                replay_case(archive_path)
 
 
 class TestMember3EvidenceValidation(unittest.TestCase):

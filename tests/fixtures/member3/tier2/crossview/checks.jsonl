@@ -1,0 +1,1 @@
+{"schema_version":"1.0.0","domain":"processes","view_a_name":"procfs","view_b_name":"statx_probe","view_a_count":1,"view_b_count":2,"status":"OBSERVATION_TAMPERED","consistency":"CONSISTENT","discrepancies":[{"identifier":"pid:4242:start:8123","present_in":"statx_probe","missing_from":"procfs","detail":"synthetic fixture only"}]}

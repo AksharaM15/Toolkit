@@ -1,0 +1,1 @@
+{"collector":"packages","dpkg_md5_mismatches":[{"package":"synthetic-agent","path":"/usr/bin/synthetic-agent","expected_md5":"00000000000000000000000000000000","actual_md5":"11111111111111111111111111111111"}]}

@@ -1,0 +1,15 @@
+{
+  "title": "Suspicious persistence command pattern",
+  "id": "M3-SIGMA-PERSIST-001",
+  "status": "stable",
+  "description": "Flags inert or collected persistence content containing common download-and-execute or temporary-path indicators.",
+  "logsource": {"category": "persistence"},
+  "detection": {
+    "selection_download": {"content|contains": ["curl", "wget"]},
+    "selection_pipe": {"content|contains": "|"},
+    "selection_temp": {"content|contains": ["/tmp/", "/dev/shm/"]},
+    "condition": "selection_temp or (selection_download and selection_pipe)"
+  },
+  "level": "high",
+  "tags": ["attack.persistence", "attack.execution"]
+}

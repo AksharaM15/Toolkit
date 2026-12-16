@@ -11,6 +11,7 @@
       "fixture": "tests/fixtures/member3/clean/persistence.json",
       "expected_evidence": [],
       "expected": {"correlation_lead_types": []},
+      "scored": true,
       "rationale": "A clean, empty persistence observation should not create a correlation lead."
     },
     {
@@ -21,8 +22,9 @@
       "input_type": "collector_persistence_output",
       "fixture": "tests/fixtures/member3/suspicious/persistence.json",
       "expected_evidence": ["one synthetic cron persistence item"],
-      "expected": {"correlation_lead_types": ["PERSISTENCE_LEAD"], "severity": "HIGH"},
-      "rationale": "Exercise the existing suspicious persistence flag and correlation output using inert text only; no command is run."
+      "expected": {"correlation_lead_types": ["PERSISTENCE_LEAD"], "severity": "HIGH", "indicators": ["M3-SIGMA-PERSIST-001", "M3_YARA_SUSPICIOUS_DOWNLOAD", "PERSISTENCE_LEAD"]},
+      "rationale": "Exercise the existing suspicious persistence flag and correlation output using inert text only; no command is run.",
+      "scored": true
     },
     {
       "id": "M3-L1-INTEGRITY-001",
@@ -33,7 +35,8 @@
       "fixture": "generated in a temporary directory using evidence.custody.append_custody_event_jsonl",
       "expected_evidence": ["two hash-linked custody events"],
       "expected": {"untouched_valid": true, "altered_valid": false},
-      "rationale": "Confirm the existing hash-linked custody verifier rejects a changed event payload."
+      "rationale": "Confirm the existing hash-linked custody verifier rejects a changed event payload.",
+      "scored": false
     },
     {
       "id": "M3-L1-MALFORMED-001",
@@ -44,7 +47,32 @@
       "fixture": "tests/fixtures/member3/schema_records",
       "expected_evidence": ["one valid record for each checked-in evidence schema"],
       "expected": {"valid_records_accepted": true, "missing_required_field_rejected": true, "invalid_enum_rejected": true},
-      "rationale": "Exercise required fields, types, enums, and bounds from the repository's checked-in JSON Schemas."
+      "rationale": "Exercise required fields, types, enums, and bounds from the repository's checked-in JSON Schemas.",
+      "scored": false
+    },
+    {
+      "id": "M3-L2-CROSSVIEW-001",
+      "name": "Cross-view mismatch and package integrity lead",
+      "category": "crossview_and_integrity",
+      "level": 2,
+      "input_type": "synthetic_jsonl_and_json_artifacts",
+      "fixture": "tests/fixtures/member3/tier2",
+      "expected_evidence": ["one synthetic cross-view mismatch", "one synthetic package hash mismatch"],
+      "expected": {"indicators": ["M3-SIGMA-CROSSVIEW-001", "PACKAGE_HASH_MISMATCH"]},
+      "rationale": "Exercise cross-view detection and package-integrity correlation from inert recorded observations; no system changes are made.",
+      "scored": true
+    },
+    {
+      "id": "M3-L3-VOLATILE-001",
+      "name": "Synthetic evasive volatile process observation",
+      "category": "volatile_process",
+      "level": 3,
+      "input_type": "synthetic_process_jsonl",
+      "fixture": "tests/fixtures/member3/tier3",
+      "expected_evidence": ["one synthetic process flagged as executing from a temporary path"],
+      "expected": {"indicators": ["M3-SIGMA-VOLATILE-001", "M3_YARA_SUSPICIOUS_DOWNLOAD"]},
+      "rationale": "Exercise high-tier detection against a recorded-only synthetic process observation without executing a preload payload or modifying system configuration.",
+      "scored": true
     }
   ]
 }
