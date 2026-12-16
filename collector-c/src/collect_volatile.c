@@ -534,8 +534,11 @@ int tk_collect_volatile(const tk_config_t *cfg,
     tk_buf_appendf(&hbuf, "    \"landlock_enforced\": %s,\n", sb->landlock_enforced ? "true" : "false");
     tk_buf_appendf(&hbuf, "    \"landlock_abi\": %d\n  }\n}\n", sb->landlock_abi);
 
-    tk_bundle_add_buf(bundle, "volatile/host_info.json", "volatile", &hbuf,
-                      "CONSISTENT", sb->impact_level);
+    if (tk_bundle_add_buf(bundle, "volatile/host_info.json", "volatile", &hbuf,
+                          "CONSISTENT", sb->impact_level) != 0) {
+        tk_buf_free(&hbuf);
+        return -1;
+    }
     tk_buf_free(&hbuf);
 
     /* 2. volatile/processes.jsonl via raw getdents64 on /proc */
@@ -593,7 +596,10 @@ int tk_collect_volatile(const tk_config_t *cfg,
                                             ? "yama_ptrace_scope_non_root"
                                             : sb->fallback_reason));
 
-    tk_bundle_add_buf(bundle, "volatile/processes.jsonl", "volatile", &pbuf, proc_cons, proc_imp);
+    if (tk_bundle_add_buf(bundle, "volatile/processes.jsonl", "volatile", &pbuf, proc_cons, proc_imp) != 0) {
+        tk_buf_free(&pbuf);
+        return -1;
+    }
     tk_ledger_log(ledger, "collect_volatile_processes", "/proc",
                   "[\"openat\",\"getdents64\",\"statx\",\"readlinkat\",\"read\"]",
                   true, true, proc_imp, proc_fb, false);
@@ -613,7 +619,10 @@ int tk_collect_volatile(const tk_config_t *cfg,
         parse_proc_net_file("/proc/net/raw6", "raw6", true, &sbuf, proc_socks_out, proc_socks_count_out, TK_MAX_SOCKETS);
     }
 
-    tk_bundle_add_buf(bundle, "volatile/sockets.jsonl", "volatile", &sbuf, "CONSISTENT", sb->impact_level);
+    if (tk_bundle_add_buf(bundle, "volatile/sockets.jsonl", "volatile", &sbuf, "CONSISTENT", sb->impact_level) != 0) {
+        tk_buf_free(&sbuf);
+        return -1;
+    }
     tk_ledger_log(ledger, "collect_volatile_sockets", "/proc/net",
                   "[\"openat\",\"read\",\"fadvise64\"]", true, true,
                   sb->impact_level, sb->fallback_reason, false);
