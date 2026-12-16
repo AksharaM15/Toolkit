@@ -80,7 +80,7 @@ def _parse_dpkg_status(status_path: Path) -> list[dict[str, str]]:
         with open(status_path, "r", encoding="utf-8", errors="replace") as f:
             for line in f:
                 if not line.strip():
-                    if current.get("Package"):
+                    if current.get("package"):
                         packages.append(current)
                     current = {}
                     continue
@@ -88,7 +88,7 @@ def _parse_dpkg_status(status_path: Path) -> list[dict[str, str]]:
                     key, val = line.split(":", 1)
                     if key in ("Package", "Version", "Status", "Architecture"):
                         current[key.lower()] = val.strip()
-        if current.get("Package"):
+        if current.get("package"):
             packages.append(current)
     except OSError:
         pass
@@ -146,6 +146,8 @@ def _verify_dpkg_md5sums(
                             })
                     except OSError:
                         continue
+        except OSError:
+            continue
     return mismatches
 
 

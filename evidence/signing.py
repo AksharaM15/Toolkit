@@ -50,6 +50,24 @@ def load_public_key(pub_key_path: Path) -> Ed25519PublicKey:
     return key
 
 
+def sign_manifest_bytes(canonical_bytes: bytes, priv_key_path: Path) -> bytes:
+    """Sign raw canonical manifest bytes with an Ed25519 private key."""
+    private_key = load_private_key(priv_key_path)
+    return private_key.sign(canonical_bytes)
+
+
+def verify_manifest_bytes(
+    canonical_bytes: bytes, signature_bytes: bytes, pub_key_path: Path
+) -> bool:
+    """Verify an Ed25519 signature over raw canonical manifest bytes."""
+    public_key = load_public_key(pub_key_path)
+    try:
+        public_key.verify(signature_bytes, canonical_bytes)
+        return True
+    except InvalidSignature:
+        return False
+
+
 def sign_manifest(manifest: dict[str, Any], priv_key_path: Path, sig_out_path: Path) -> bytes:
     """Sign canonicalized manifest bytes with Ed25519 and write raw signature to sig_out_path."""
     private_key = load_private_key(priv_key_path)

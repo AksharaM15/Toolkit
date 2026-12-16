@@ -16,6 +16,17 @@ def validate_host(host: str) -> str:
     return host
 
 
+def parse_ssh_target(target: str) -> str:
+    """Validate `[user@]host` safely, blocking option injection on user or host."""
+    if "@" in target:
+        user, host = target.split("@", 1)
+        if not user or user.startswith("-") or not HOST_PATTERN.match(user):
+            raise ValueError(f"Invalid SSH username: {user!r}")
+        validate_host(host)
+        return f"{user}@{host}"
+    return validate_host(target)
+
+
 def stream_remote_collector(
     target: str,
     remote_command: str,
@@ -30,14 +41,7 @@ def stream_remote_collector(
     Keep all diagnostic messages on sys.stderr so stdout stays uncorrupted.
     Return total bytes written.
     """
-    if "@" in target:
-        user, host = target.split("@", 1)
-        if not user or user.startswith("-"):
-            raise ValueError(f"Invalid SSH username: {user!r}")
-        validate_host(host)
-        safe_target = f"{user}@{host}"
-    else:
-        safe_target = validate_host(target)
+    safe_target = parse_ssh_target(target)
 
     ssh_cmd = [
         "ssh",
