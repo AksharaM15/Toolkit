@@ -2,13 +2,14 @@
   "title": "Log truncation or timestamp anomaly indicator",
   "id": "M3-SIGMA-TIMESTOMP-001",
   "status": "stable",
-  "description": "Flags zero-byte truncated authentication logs or statx timestamp anomalies.",
+  "description": "Flags empty text authentication logs or statx timestamp anomalies; empty session databases may be expected.",
   "logsource": {"category": "logs"},
   "detection": {
     "selection_zero": {"meta.zero_byte_anomaly": true},
+    "selection_text_log": {"kind": ["auth_log", "secure_log", "syslog", "messages"]},
     "selection_mtime": {"anomalies|contains": "MTIME_"},
-    "condition": "selection_zero or selection_mtime"
+    "condition": "selection_zero and selection_text_log or selection_mtime"
   },
-  "level": "medium",
+  "level": "low",
   "tags": ["attack.defense_evasion", "attack.t1070.002", "attack.t1070.006"]
 }
