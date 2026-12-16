@@ -113,7 +113,7 @@ The automated test workflow runs on Python 3.11 through 3.14. Archive extraction
 | Command | What It Does |
 | :--- | :--- |
 | `toolkit collect --dry-run` | Probes kernel sandbox capabilities (`no_new_privs`, `Landlock` ABI, `seccomp`, `hidepid`, `st_dev`) without collecting. |
-| `toolkit collect --profile standard --output ./cases/c1` | Runs `toolkit-collect-static`, packs deterministic `bundle.tar`, generates canonical `manifest.json`, signs `manifest.sig` (Ed25519), appends `custody.jsonl`, and loads SQLite (`case.sqlite3`). Add `--seccomp-only` if testing unprivileged without `sudo`; add `--include-host-collectors` for Python persistence/log/dpkg checks. |
+| `toolkit collect --profile standard --output ./cases/c1` | Runs `toolkit-collect-static`, packs deterministic `bundle.tar`, generates canonical `manifest.json`, signs `manifest.sig` (Ed25519), appends `custody.jsonl`, and loads SQLite (`case.sqlite3`). Add `--seccomp-only` if testing unprivileged without `sudo`; add `--allow-same-dev` only for controlled local testing when case metadata is on the host root filesystem; add `--include-host-collectors` for Python persistence/log/dpkg checks. |
 | `toolkit remote collect user@host --output ./cases/c1` | Streams `toolkit-collect-static` over hardened SSH (`ssh -a -T --`) into `./cases/c1/bundle.tar` with custody logging. |
 | `sudo /mnt/usb/toolkit-collect-static --output /mnt/usb/c1.tar --manifest-out /mnt/usb/c1.manifest.json` | Standalone USB pendrive acquisition directly on an air-gapped suspect server (refuses same-device writes). |
 
