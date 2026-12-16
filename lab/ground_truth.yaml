@@ -1,0 +1,50 @@
+{
+  "format_version": 1,
+  "description": "Synthetic Member 3 validation cases. JSON is a YAML 1.2 subset, so this file is readable with Python's standard library.",
+  "cases": [
+    {
+      "id": "M3-L1-CLEAN-001",
+      "name": "Clean persistence baseline",
+      "category": "baseline",
+      "level": 1,
+      "input_type": "collector_persistence_output",
+      "fixture": "tests/fixtures/member3/clean/persistence.json",
+      "expected_evidence": [],
+      "expected": {"correlation_lead_types": []},
+      "rationale": "A clean, empty persistence observation should not create a correlation lead."
+    },
+    {
+      "id": "M3-L1-PERSIST-001",
+      "name": "Suspicious-looking inert cron text",
+      "category": "persistence",
+      "level": 1,
+      "input_type": "collector_persistence_output",
+      "fixture": "tests/fixtures/member3/suspicious/persistence.json",
+      "expected_evidence": ["one synthetic cron persistence item"],
+      "expected": {"correlation_lead_types": ["PERSISTENCE_LEAD"], "severity": "HIGH"},
+      "rationale": "Exercise the existing suspicious persistence flag and correlation output using inert text only; no command is run."
+    },
+    {
+      "id": "M3-L1-INTEGRITY-001",
+      "name": "Custody chain altered after recording",
+      "category": "evidence_integrity",
+      "level": 1,
+      "input_type": "supported_custody_jsonl",
+      "fixture": "generated in a temporary directory using evidence.custody.append_custody_event_jsonl",
+      "expected_evidence": ["two hash-linked custody events"],
+      "expected": {"untouched_valid": true, "altered_valid": false},
+      "rationale": "Confirm the existing hash-linked custody verifier rejects a changed event payload."
+    },
+    {
+      "id": "M3-L1-MALFORMED-001",
+      "name": "Malformed evidence records",
+      "category": "evidence_validation",
+      "level": 1,
+      "input_type": "schema_record_jsonl",
+      "fixture": "tests/fixtures/member3/schema_records",
+      "expected_evidence": ["one valid record for each checked-in evidence schema"],
+      "expected": {"valid_records_accepted": true, "missing_required_field_rejected": true, "invalid_enum_rejected": true},
+      "rationale": "Exercise required fields, types, enums, and bounds from the repository's checked-in JSON Schemas."
+    }
+  ]
+}

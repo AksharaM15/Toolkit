@@ -1,0 +1,1 @@
+{"schema_version":"1.0.0","hostname":"synthetic-host","boot_id":"00000000-0000-0000-0000-000000000000","kernel_release":"synthetic-kernel","arch":"x86_64","collected_at_utc":"2026-01-01T00:00:00Z","proc_hidepid":"0","kernel_tainted":0,"sandbox_capabilities":{"no_new_privs":true,"seccomp_enforced":true,"landlock_enforced":false,"landlock_abi":0},"memory_imaging_performed":false}
