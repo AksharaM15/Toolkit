@@ -1,4 +1,5 @@
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -6,17 +7,43 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import types
 import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
-from evidence.signing import (  # noqa: E402
-    generate_ed25519_keypair,
-    sign_manifest,
-    verify_tar_against_manifest,
-)
+
+def _load_signing_module():
+    try:
+        from evidence import signing as signing_mod  # type: ignore
+        return signing_mod
+    except ImportError:
+        # Load evidence/manifest.py and evidence/signing.py directly when evidence/__init__.py has stale exports
+        ev_pkg = types.ModuleType("evidence")
+        ev_pkg.__path__ = [str(REPO_ROOT / "evidence")]
+        sys.modules.setdefault("evidence", ev_pkg)
+
+        m_spec = importlib.util.spec_from_file_location("evidence.manifest", REPO_ROOT / "evidence" / "manifest.py")
+        m_mod = importlib.util.module_from_spec(m_spec)
+        assert m_spec and m_spec.loader
+        m_spec.loader.exec_module(m_mod)
+        sys.modules["evidence.manifest"] = m_mod
+
+        s_spec = importlib.util.spec_from_file_location("evidence.signing", REPO_ROOT / "evidence" / "signing.py")
+        s_mod = importlib.util.module_from_spec(s_spec)
+        assert s_spec and s_spec.loader
+        s_spec.loader.exec_module(s_mod)
+        return s_mod
+
+
+_SIGNING = _load_signing_module()
+generate_ed25519_keypair = _SIGNING.generate_ed25519_keypair
+sign_manifest = _SIGNING.sign_manifest
+verify_tar_against_manifest = _SIGNING.verify_tar_against_manifest
+
+from detection.replay import replay_case  # noqa: E402
 
 COLLECTOR_STATIC = REPO_ROOT / "collector-c" / "bin" / "toolkit-collect-static"
 PTRACE_AUDITOR = REPO_ROOT / "collector-c" / "bin" / "ptrace_write_audit"
@@ -235,6 +262,58 @@ class TestMember1Collector(unittest.TestCase):
                 for entry in ledger:
                     self.assertIn(entry["impact_level"], {"MINIMIZED_IMPACT", "DOCUMENTED_IMPACT", "UNSUPPORTED"})
                     self.assertIn(entry["collector_activity"]["tag"], {"COLLECTOR_ACTIVITY", "NONE"})
+
+    def test_06_member3_replay_and_sigma_integration(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            td = Path(tmpdir)
+            payload_path = Path(f"/tmp/tk_m3_probe_{os.getpid()}")
+            shutil.copy2(DELETED_PROBE, payload_path)
+
+            proc = subprocess.Popen([str(payload_path)], stdout=subprocess.PIPE, text=True)
+            try:
+                self.assertEqual(proc.stdout.readline().strip(), "READY")
+                payload_path.unlink()
+
+                tar_path = td / "bundle.tar"
+                manifest_path = td / "manifest.json"
+                cmd = [
+                    str(COLLECTOR_STATIC),
+                    "--profile",
+                    "quick",
+                    "--stdout",
+                    "--manifest-out",
+                    str(manifest_path),
+                ]
+                if os.geteuid() != 0:
+                    cmd.append("--seccomp-only")
+                with open(tar_path, "wb") as tf_out:
+                    subprocess.run(cmd, stdout=tf_out, stderr=subprocess.PIPE, check=True)
+
+                case_dir = td / "case"
+                case_dir.mkdir()
+                with tarfile.open(tar_path, "r:*") as tf:
+                    tf.extractall(case_dir, filter="data")
+
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                priv = td / "priv.pem"
+                pub = td / "pub.pem"
+                sig = case_dir / "manifest.sig"
+                generate_ed25519_keypair(priv, pub)
+                sign_manifest(manifest, priv, sig)
+                (case_dir / "manifest.json").write_bytes(manifest_path.read_bytes())
+
+                report = replay_case(case_dir, public_key_path=pub)
+                self.assertTrue(report["integrity"]["manifest"]["valid"], report["integrity"])
+                self.assertTrue(report["integrity"]["manifest"]["signature"]["valid"], report["integrity"])
+                sigma_ids = {f.get("id") for f in report["findings"]}
+                self.assertIn("M3-SIGMA-VOLATILE-001", sigma_ids, report["findings"])
+            finally:
+                if proc.stdout:
+                    proc.stdout.close()
+                proc.kill()
+                proc.wait()
+                if payload_path.exists():
+                    payload_path.unlink()
 
 
 if __name__ == "__main__":
