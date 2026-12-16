@@ -383,6 +383,16 @@ def _resolve_public_key(case_path: Path, explicit_key: str | None) -> Path | Non
     return None
 
 
+def _verification_state(hashes_valid: bool | None, signature_valid: bool | None, custody_valid: bool | None) -> str:
+    """Only call a case verified when every integrity layer was checked and passed."""
+    checks = (hashes_valid, signature_valid, custody_valid)
+    if any(check is False for check in checks):
+        return "FAILED"
+    if all(check is True for check in checks):
+        return "VERIFIED"
+    return "INCOMPLETE"
+
+
 def _cmd_evidence_verify(args: argparse.Namespace) -> int:
     case_path = Path(args.case)
     if not case_path.exists():
@@ -398,31 +408,44 @@ def _cmd_evidence_verify(args: argparse.Namespace) -> int:
         sig_bytes = sig_path.read_bytes() if sig_path.is_file() else None
         tar_res = verify_tar_against_manifest(bundle_tar, manifest, sig_bytes, pub_key)
         cust_valid, cust_err = verify_custody_chain_jsonl(custody_path) if custody_path.is_file() else (None, [])
-        ok = bool(tar_res["all_hashes_match"]) and (tar_res["signature_valid"] in (True, None)) and (cust_valid in (True, None))
+        state = _verification_state(
+            bool(tar_res["all_hashes_match"]), tar_res["signature_valid"], cust_valid
+        )
         if getattr(args, "json", False):
-            out = {"tar_verification": tar_res, "custody_valid": cust_valid, "custody_errors": cust_err}
+            out = {
+                "verification_state": state,
+                "tar_verification": tar_res,
+                "custody_valid": cust_valid,
+                "custody_errors": cust_err,
+            }
             print(json.dumps(out, indent=2, sort_keys=True))
         else:
-            badge = _c("1;32", "[VERIFIED]") if ok else _c("1;31", "[FAILED]")
+            badge = _c("1;32", "[VERIFIED]") if state == "VERIFIED" else _c("1;33", "[INCOMPLETE]") if state == "INCOMPLETE" else _c("1;31", "[FAILED]")
             print(f"{badge} Bundle: {bundle_tar.name} ({len(manifest.get('artifacts', []))} artifacts)")
             print(f"  SHA-256 Hashes : {'PASS' if tar_res['all_hashes_match'] else 'FAIL'} (mismatches={len(tar_res['mismatches'])}, missing={len(tar_res['missing_in_tar'])}, extra={len(tar_res['extra_in_tar'])})")
             print(f"  Ed25519 Sig    : {'PASS' if tar_res['signature_valid'] is True else 'NOT CHECKED' if tar_res['signature_valid'] is None else 'FAIL'}")
             print(f"  Custody Chain  : {'PASS' if cust_valid is True else 'ABSENT' if cust_valid is None else 'FAIL'}")
-        return 0 if ok else 1
+        return 0 if state == "VERIFIED" else 1
 
     src = _resolve_case_source(case_path)
     report = replay_case(src, public_key_path=pub_key)
-    m_ok = report["integrity"]["manifest"].get("valid") in (True, None)
-    c_ok = report["integrity"]["custody"].get("valid") in (True, None)
+    manifest_integrity = report["integrity"]["manifest"]
+    signature_integrity = manifest_integrity.get("signature") or {}
+    custody_integrity = report["integrity"]["custody"]
+    state = _verification_state(
+        manifest_integrity.get("valid"),
+        signature_integrity.get("valid"),
+        custody_integrity.get("valid"),
+    )
     if getattr(args, "json", False):
-        print(json.dumps(report["integrity"], indent=2, sort_keys=True))
+        print(json.dumps({"verification_state": state, **report["integrity"]}, indent=2, sort_keys=True))
     else:
-        ok = m_ok and c_ok
-        print(f"{_c('1;32', '[VERIFIED]') if ok else _c('1;31', '[FAILED]')} Case: {case_path}")
+        badge = _c("1;32", "[VERIFIED]") if state == "VERIFIED" else _c("1;33", "[INCOMPLETE]") if state == "INCOMPLETE" else _c("1;31", "[FAILED]")
+        print(f"{badge} Case: {case_path}")
         print(f"  Manifest : {report['integrity']['manifest'].get('valid')}")
-        print(f"  Signature: {(report['integrity']['manifest'].get('signature') or {}).get('valid')}")
+        print(f"  Signature: {signature_integrity.get('valid')}")
         print(f"  Custody  : {report['integrity']['custody'].get('valid')}")
-    return 0 if (m_ok and c_ok) else 1
+    return 0 if state == "VERIFIED" else 1
 
 
 def _load_replay(args: argparse.Namespace) -> dict[str, Any]:
