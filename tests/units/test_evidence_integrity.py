@@ -12,6 +12,7 @@ from pathlib import Path
 from collectors.logs_and_files import collect_logs_and_files
 from collectors.packages import collect_packages
 from collectors.persistence import collect_persistence
+from cli import _verification_state
 from evidence.custody import (
     append_custody_event_jsonl,
     verify_custody_chain_jsonl,
@@ -25,6 +26,13 @@ from transport.ssh_stream import (
 
 
 class TestEvidenceIntegrity(unittest.TestCase):
+    def test_verification_requires_every_integrity_layer(self) -> None:
+        self.assertEqual(_verification_state(True, True, True), "VERIFIED")
+        self.assertEqual(_verification_state(True, None, True), "INCOMPLETE")
+        self.assertEqual(_verification_state(True, True, None), "INCOMPLETE")
+        self.assertEqual(_verification_state(True, False, True), "FAILED")
+        self.assertEqual(_verification_state(False, None, None), "FAILED")
+
     def test_generated_private_key_is_owner_only_even_with_permissive_umask(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             priv = Path(tmpdir) / "keys" / "private.pem"
