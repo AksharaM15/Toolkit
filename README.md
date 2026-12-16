@@ -50,7 +50,8 @@ Traditional live-response scripts run host tools (`ps`, `ss`, `netstat`, `ls`, `
 ### Mode A: Remote Agentless Collection Over SSH
 Use when SSH is still accessible from your clean analyst workstation:
 - `toolkit remote collect` connects with hardened flags (`ssh -a -T --`, agent forwarding disabled, no PTY, strict host-key verification, stream size caps).
-- `toolkit-collect-static` streams deterministic `.tar` bytes directly over `stdout` onto your workstation disk.
+- `toolkit-collect-static` streams deterministic `.tar` bytes to the workstation, which packages the result into a signed case with a manifest and custody chain.
+- The workstation signature protects the case after receipt. The remote executable itself is not attested; the case manifest marks its hash as unverified.
 - Logs the responder's own SSH PID, TTY, and connection details as `COLLECTOR_ACTIVITY` in `ledger/impact_ledger.jsonl` so your own session is never mistaken for an intruder.
 
 ### Mode B: Air-Gapped / USB Pendrive Collection
@@ -77,6 +78,8 @@ Once the bundle is on your workstation, every command (`verify`, `triage`, `tui`
 
 ## 4. Installation & Setup (Analyst Workstation)
 
+The supported full installation is from a source checkout using `./install.sh`. The CLI reads profiles and rules from that checkout and builds the static C collector there; a plain `pip install .` does not include the collector binary and runtime data files.
+
 ```bash
 # 1. Clone the repository onto your clean analyst workstation
 git clone https://github.com/AksharaM15/Toolkit.git toolkit
@@ -91,6 +94,8 @@ toolkit doctor
 ```
 
 > **Note:** Make sure `~/.local/bin` is in your `PATH` (for example: `export PATH="$HOME/.local/bin:$PATH"`).
+
+The automated test workflow runs on Python 3.11 through 3.14. Archive extraction is implemented without the Python 3.12-only `tarfile` filter argument and rejects unsafe paths, links, duplicate entries, and oversized inputs.
 
 ---
 

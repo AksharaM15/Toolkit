@@ -1,0 +1,35 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install test dependency
+        run: python -m pip install "cryptography>=42.0"
+      - name: Build collector and test helpers
+        run: make -C collector-c all static test-helpers
+      - name: Run unit tests
+        run: python -m unittest discover -s tests/units -v
+      - name: Run parser fuzz tests
+        run: python -m unittest discover -s tests/fuzz -v
+      - name: Run adversarial collector tests
+        run: python -m unittest discover -s tests/adversarial -v
+      - name: Run CLI integration tests
+        run: python -m unittest discover -s tests/vm_ci -v
+      - name: Run collector end-to-end tests
+        run: python -m unittest discover -s tests -p test_member1_e2e.py -v
