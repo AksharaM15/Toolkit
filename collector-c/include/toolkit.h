@@ -175,6 +175,9 @@ int tk_collect_volatile(const tk_config_t *cfg,
                         tk_socket_entry_t *proc_socks_out,
                         size_t *proc_socks_count_out);
 
+/* collect_files.c */
+int tk_collect_files(tk_bundle_t *bundle, const char *impact_level);
+
 /* crossview.c */
 int tk_run_crossview_checks(const tk_config_t *cfg,
                             const tk_host_info_t *host,
