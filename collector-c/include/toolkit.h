@@ -64,6 +64,8 @@ typedef struct {
     char collected_at_utc[32];
     char proc_hidepid[32];
     int kernel_tainted;
+    uint64_t boot_time_unix;
+    long clk_tck;
     bool hidepid_restricted;
     uint32_t root_dev_major;
     uint32_t root_dev_minor;

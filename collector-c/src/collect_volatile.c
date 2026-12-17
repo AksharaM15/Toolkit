@@ -114,6 +114,20 @@ int tk_probe_host_info(tk_host_info_t *host) {
         host->kernel_tainted = atoi(tmp);
     }
 
+    host->clk_tck = sysconf(_SC_CLK_TCK);
+    if (host->clk_tck <= 0) host->clk_tck = 100;
+
+    char sbuf[8192];
+    if (tk_read_small_file("/proc/stat", sbuf, sizeof(sbuf), true, &atime_ok) > 0) {
+        char *save = NULL;
+        for (char *line = strtok_r(sbuf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+            if (strncmp(line, "btime ", 6) == 0) {
+                host->boot_time_unix = strtoull(line + 6, NULL, 10);
+                break;
+            }
+        }
+    }
+
     parse_os_release(host);
     parse_proc_hidepid(host);
 
@@ -563,8 +577,10 @@ int tk_collect_volatile(const tk_config_t *cfg,
     tk_buf_append_json_str(&hbuf, host->collected_at_utc);
     tk_buf_append(&hbuf, ",\n  \"clock_ntp_synced\": null,\n  \"proc_hidepid\": ", 48);
     tk_buf_append_json_str(&hbuf, host->proc_hidepid);
-    tk_buf_appendf(&hbuf, ",\n  \"kernel_tainted\": %d,\n  \"memory_imaging_performed\": false,\n",
-                   host->kernel_tainted);
+    tk_buf_appendf(&hbuf, ",\n  \"kernel_tainted\": %d,\n  \"boot_time_unix\": %llu,\n  \"clk_tck\": %ld,\n  \"memory_imaging_performed\": false,\n",
+                   host->kernel_tainted,
+                   (unsigned long long)host->boot_time_unix,
+                   host->clk_tck);
     tk_buf_append(&hbuf, "  \"sandbox_capabilities\": {\n", 28);
     tk_buf_appendf(&hbuf, "    \"no_new_privs\": %s,\n", sb->no_new_privs ? "true" : "false");
     tk_buf_appendf(&hbuf, "    \"seccomp_enforced\": %s,\n", sb->seccomp_enforced ? "true" : "false");
