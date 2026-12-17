@@ -147,6 +147,21 @@ def build_timeline(
                     },
                 ))
 
+    for event in (logs_and_files_data or {}).get("auth_events", []):
+        epoch, iso_ts = _parse_utc(event.get("timestamp_utc"))
+        entries.append((
+            epoch,
+            {
+                "timestamp_utc": iso_ts,
+                "source": "auth_log",
+                "category": "auth_event",
+                "path": event.get("path"),
+                "sha256": None,
+                "flags": [],
+                "summary": event.get("line", ""),
+            },
+        ))
+
     if volatile_processes:
         for proc in volatile_processes:
             flags_obj = proc.get("flags") or {}
