@@ -35,6 +35,7 @@ if [[ "$CLEANUP" -eq 1 ]]; then
   rm -f /etc/systemd/system/toolkit-lab-helper.service
   systemctl daemon-reload 2>/dev/null || true
   rm -f /tmp/toolkit-lab-payload.sh
+  sed -i '/toolkit-lab-tier1$/d' /root/.ssh/authorized_keys 2>/dev/null || true
   rm -f /root/.ssh/authorized_keys.toolkit-lab.bak
   echo "[+] Tier L1 cleanup complete."
   exit 0
