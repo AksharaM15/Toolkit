@@ -9,6 +9,7 @@ SRCS := \
 	src/sandbox.c \
 	src/impact_ledger.c \
 	src/collect_volatile.c \
+	src/collect_files.c \
 	src/crossview.c \
 	src/tar_stream.c
 
