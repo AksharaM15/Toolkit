@@ -1,217 +1,190 @@
-# `toolkit` — Linux Host Forensics & Triage Toolkit
+# `toolkit` — Read-Only Linux Host Forensics & Offline Triage
 
-A read-only, kernel-sandboxed Linux incident response acquisition binary (`toolkit-collect-static`) paired with a deterministic, offline forensic analysis CLI and interactive terminal UI (`toolkit`).
+`toolkit` is a read-only, kernel-sandboxed Linux incident response binary (`toolkit-collect-static`) paired with a deterministic, offline forensic analysis CLI, interactive TUI, and print-ready reporting suite (`toolkit`).
 
-Built for first responders who need volatile runtime state, network sockets, deleted/fileless executables, persistence artifacts, package hashes, and authentication logs from a suspected compromised Linux server—**without altering target storage or trusting userland binaries hooked by malware**.
+Built for first responders investigating a suspected server compromise who need volatile runtime state, sockets, deleted/fileless binaries, persistence hooks, package hashes, and logs—**without writing to suspect storage or trusting userland binaries hooked by rootkits**.
 
 ---
 
-## 1. What Is `toolkit` and Why Is It Better?
+## 1. Architecture & Why It Outperforms Standard Triage Scripts
 
-Traditional live-response scripts run host tools (`ps`, `ss`, `netstat`, `ls`, `find`) and write `.tar` files onto `/tmp` or `/var`. On a compromised server, that fails in four ways:
-1. **`LD_PRELOAD` rootkits lie to host tools:** Any script relying on `libc` or `/bin/ps` misses hidden processes, ports, or files.
-2. **Writing to the suspect disk destroys evidence:** Creating tarballs on `/` or updating `atime` timestamps can overwrite deleted attacker binaries and contaminate timelines.
-3. **Single-view blind spots:** Reading only `/proc` or `/proc/net/tcp` misses kernel/userland discrepancies.
-4. **Unverified outputs:** Raw archives lack non-repudiable cryptographic signatures and self-noise tagging.
-
-### How `toolkit` Solves This
+Standard live-response scripts run host tools (`ps`, `ss`, `ls`, `find`) and write `.tar` files onto `/tmp` or `/var`. On a compromised server, `LD_PRELOAD` rootkits hide processes from `ps`/`ls`, and local disk writes overwrite unlinked artifacts and mutate `atime` timestamps.
 
 ```text
 ┌─────────────────────────────────────────────┐       ┌──────────────────────────────────────────────────┐
-│ Suspect Linux Host (NEVER install Python)   │       │ Clean Analyst Workstation (Offline Analysis)     │
+│ Suspect Linux Host (NEVER install Python)   │       │ Clean Analyst Workstation (100% Offline)         │
 │                                             │       │                                                  │
-│  toolkit-collect-static (Static C Binary)   │  .tar │  toolkit (Python CLI + Colorized 4-Tab TUI)      │
-│  ├─ PR_SET_NO_NEW_PRIVS + Landlock + seccomp├──────▶│  ├─ Ed25519 + RFC 8785 + SHA-256 verification    │
-│  ├─ st_dev same-device write refusal        │stream │  ├─ Cross-Domain Attack Chains + Risk Ranker     │
-│  ├─ O_NOATIME + O_NOFOLLOW + statx          │  or   │  ├─ Stealth & Anti-Forensics Detectors           │
-│  ├─ 5 cross-view checks + (deleted) exe rec.│  USB  │  ├─ Sigma, YARA, Allowlists & UTC Timeline       │
-│  ├─ /proc/<pid>/environ stealth flags       │       │  ├─ Visual CSP-HTML Reports & BSA s.63 Certs     │
-│  └─ Forensic Impact Ledger + self-noise tag │       │  └─ Offline `replay`, `diff`, STIX/ATT&CK/Plaso  │
+│  toolkit-collect-static (Static C Binary)   │ .tar  │  toolkit (CLI · 4-Tab TUI · White HTML Reports)  │
+│  ├─ PR_SET_NO_NEW_PRIVS + Landlock + seccomp├──────▶│  ├─ Ed25519 + RFC 8785 + SHA-256 + Custody Proof │
+│  ├─ st_dev same-device write refusal        │stream │  ├─ Automatic Attack Reconstruction Engine       │
+│  ├─ O_NOATIME + O_NOFOLLOW + statx          │  or   │  ├─ Context-Aware IOC Detection + Allowlists     │
+│  ├─ 5 cross-view checks + (deleted) exe rec.│  USB  │  ├─ MITRE ATT&CK Matrix & Navigator Export       │
+│  ├─ boot_time_unix + /proc/<pid>/environ    │       │  ├─ Historical Baseline Diff (Proc/Net/Persist)  │
+│  └─ Forensic Impact Ledger + self-noise tag │       │  └─ Unified UTC Timeline + BSA s.63 Cert Drafts  │
 └─────────────────────────────────────────────┘       └──────────────────────────────────────────────────┘
 ```
 
-### Sharp Detection & Triage Capabilities
-- **Cross-Domain Attack Correlation:** Links separate clues into corroborated kill chains—`Process -> Socket -> Persistence` (`CHAIN-PROC-SOCK-PERSIST`), `Auth -> Privilege Escalation` (`CHAIN-AUTH-PRIVESC`), and `Evasion + Implant` (`CHAIN-EVASION-IMPLANT`).
-- **Stealth & Anti-Forensics Detectors:** Inspects `/proc/<pid>/environ` in static C for `LD_PRELOAD` and history evasion (`HISTFILE=/dev/null`, `HISTSIZE=0`), plus shell history truncation, DNS/resolver hijacks (`/etc/hosts`, `/etc/resolv.conf`), web-shell patterns, and exposed `docker.sock` mounts.
-- **Automated Risk Scoring (0–100) + Top-5 Ranker & Allowlists:** Ranks every finding by **Severity + Confidence + Evidence Quality** (`CONSISTENT` / `OBSERVATION_TAMPERED` / `RACED`) so 60-second triage surfaces real threats first while `profiles/allowlist.yaml` mutes known-good noise transparently.
+### Core Capabilities
 
-| Capability | `toolkit` | UAC | Velociraptor | CatScale | `rkhunter` / `chkrootkit` |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **Target Footprint** | Static C binary (`memfd`/USB), streaming `.tar`, refuses same-device writes | Shell scripts + host binaries, writes locally | Heavy Go agent | Shell script calling host binaries | Local scripts calling host binaries |
-| **Kernel Read-Only Sandbox** | **Yes** (`no_new_privs` + `Landlock` + `seccomp-bpf`) | No | No | No | No |
-| **`LD_PRELOAD` Immunity** | **Yes** (raw kernel syscalls in static C) | Partial | Mostly (no cross-view checks) | No | No |
-| **Cross-View Tamper Checks** | **Yes** (PIDs, `AF_NETLINK`, modules, `getdents` vs `statx`, `bpf()`) | No | Partial via custom VQL | No | Basic heuristics only |
-| **Cryptographic Custody & Replay** | **Yes** (RFC 8785 + Ed25519 + hash-chained `custody.jsonl` + deterministic replay) | SHA-256 list only | Server-side storage | Basic hashes | None |
+1. **Automatic Attack Reconstruction Engine (`toolkit reconstruct`):** Automatically correlates observed evidence into chronological kill-chain stages (`Initial Access` -> `Execution` -> `Persistence` -> `Defense Evasion` -> `Command & Control / Impact`) and constructs causal links (for example, service parent -> untrusted child PID -> recovered ELF / outbound socket / matching persistence entry).
+2. **Context-Aware IOC Detection (`toolkit findings` / `triage`):** Evaluates parent-child lineage (`nginx`/`sshd`/`cron` spawning `/tmp`, `memfd`, or deleted executables), filters `COLLECTOR_ACTIVITY` self-noise and `profiles/allowlist.yaml` baseline software, and scores threats dynamically (`0–100`) using **Severity + Corroboration Confidence + Evidence Quality** (`CONSISTENT`, `OBSERVATION_TAMPERED`, `RACED`).
+3. **Tamper Protection & Active Tamper Detection (`toolkit verify` / `proof`):**
+   - *Protection:* Enforces `PR_SET_NO_NEW_PRIVS`, `Landlock`, and `seccomp-bpf` read-only locks in C, refuses writes matching the target block device (`st_dev`), preserves `atime` (`O_NOATIME`), packs deterministic `.tar` headers, seals canonical metadata with RFC 8785 SHA-256 + Ed25519 (`manifest.sig`), and chains custody events in `custody.jsonl`.
+   - *Detection:* Catches bit-flips, missing/extra archive files, altered custody rows, and forged signatures at verification time—and flags host-side anti-forensics (cross-view `OBSERVATION_TAMPERED`, `statx` timestomps, wiped logs, `/dev/null` shell histories, `LD_PRELOAD`, and deleted running executables).
+4. **MITRE ATT&CK Mapping (`toolkit export --format navigator`):** Maps triggered Sigma rules, YARA signatures, stealth checks, and attack chains to Enterprise ATT&CK Technique IDs and Tactics, surfacing a unified ATT&CK table in the CLI, HTML report, and ATT&CK Navigator JSON layer.
+5. **Historical Baselining & Comparison (`toolkit diff`):** Compares clean golden snapshots against compromised captures across persistence files, `dpkg` packages, file `statx` metadata, running binaries, network sockets, DNS/hosts hashes, and cross-view consistency.
+6. **Unified Chronological UTC Timeline (`toolkit timeline`):** Timelines every evidence source in UTC—host boot (`boot_time_unix`), process launch times (`boot_time + start_time_ticks`), `btime`/`ctime`/`mtime` timestomp divergences, persistence changes, auth logs, package mismatches, stealth checks, cross-view flags, Forensic Impact Ledger operations, and custody events.
 
----
-
-## 2. Where and How Can It Be Used?
-
-### Mode A: Remote Agentless Collection Over SSH
-Use when SSH is still accessible from your clean analyst workstation:
-- `toolkit remote collect` connects with hardened flags (`ssh -a -T --`, agent forwarding disabled, no PTY, strict host-key verification, stream size caps).
-- `toolkit-collect-static` streams deterministic `.tar` bytes to the workstation, which packages the result into a signed case with a manifest and custody chain.
-- The workstation signature protects the case after receipt. The remote executable itself is not attested; the case manifest marks its hash as unverified.
-- Logs the responder's own SSH PID, TTY, and connection details as `COLLECTOR_ACTIVITY` in `ledger/impact_ledger.jsonl` so your own session is never mistaken for an intruder.
-
-### Mode B: Air-Gapped / USB Pendrive Collection
-Use when SSH is blocked, firewalled, or you are on a physical/KVM/hypervisor console:
-- Run the static binary from a mounted clean USB drive (`sudo /mnt/usb/toolkit-collect-static --output /mnt/usb/case.tar`).
-- Enforces **same-device (`st_dev`) write refusal**: if `--output` resolves to the same block device as `/` or `/var`, the collector refuses to write.
-- Unmount the USB drive and analyze offline on your workstation.
-
-### Mode C: Offline Workstation Investigation
-Once the bundle is on your workstation, every command (`verify`, `triage`, `tui`, `timeline`, `diff`, `replay`, `report`, `export`, `certificate`) runs **100% offline** with zero network calls.
+| Capability | `toolkit` | UAC / CatScale | `rkhunter` / `chkrootkit` |
+| :--- | :--- | :--- | :--- |
+| **Target Footprint** | Single static C binary, streaming `.tar`, zero disk writes | Shell scripts invoking host tools | Local scripts invoking host binaries |
+| **Kernel Read-Only Lock** | **Yes** (`no_new_privs` + `Landlock` + `seccomp-bpf`) | No | No |
+| **`LD_PRELOAD` Immunity** | **Yes** (direct raw kernel syscalls in static C) | Partial | No |
+| **Cross-View Checks** | **Yes** (5 domains: PIDs, `AF_NETLINK`, modules, `getdents64`, `bpf()`) | No | Signature heuristics only |
+| **Tamper Proof + Detection** | **Yes** (RFC 8785 + Ed25519 + hash-chained `custody.jsonl`) | Hash list only | None |
 
 ---
 
-## 3. What Should Be Avoided While Using `toolkit`
+## 2. Detection Rules & How Servers Are Evaluated
 
-- **DO NOT run `./install.sh`, `git clone`, `pip`, or `toolkit` (Python) on a compromised server.** Only the static C binary (`toolkit-collect-static`) ever touches a suspect host.
-- **DO NOT write evidence output onto the suspect server's internal disk** (`/`, `/tmp`, `/var`). Stream over `stdout`/SSH or write to external USB media on a separate `st_dev`.
-- **DO NOT run live incident collection without `sudo` unless you accept `PARTIAL` visibility:** Under `hidepid=2` or `Landlock` + `yama.ptrace_scope >= 1`, non-root users cannot inspect other UIDs' `/proc/<pid>/exe` or `bpf()` IDs. Run with `sudo` on suspect servers; `--seccomp-only` is strictly a documented fallback (`DOCUMENTED_IMPACT`) for unprivileged local testing.
-- **DO NOT ignore `OBSERVATION_TAMPERED` or `DOCUMENTED_IMPACT` flags** in `crossview/checks.jsonl` or `ledger/impact_ledger.jsonl`.
-- **DO NOT rely solely on user-space collection for confirmed L4 kernel/eBPF rootkits:** When an attacker controls Ring 0 and hooks all syscall interfaces simultaneously, acquire physical RAM externally (**AVML** / **LiME**) or image the disk offline.
-- **DO NOT unpack untrusted `.tar` archives manually with `tar -xf` on your workstation:** Always inspect via `toolkit verify` / `toolkit replay`, which block `..` traversal, symlinks, and oversized bombs without extracting to disk.
+`toolkit` evaluates collected bundles deterministically offline without trusting host tools or executing captured files:
+
+### Sigma & YARA Rules (`rules/sigma/`, `rules/yara/`)
+
+| Rule ID | Category | Detection Logic / Trigger | Severity | MITRE ATT&CK |
+| :--- | :--- | :--- | :--- | :--- |
+| `M3-SIGMA-CROSSVIEW-001` | Cross-View | Flags any cross-view domain reporting `OBSERVATION_TAMPERED` | `CRITICAL` | `T1014` |
+| `M3-SIGMA-VOLATILE-001` | Process | Active process with `exe_deleted`, `exe_memfd`, or `/tmp`/`/dev/shm` path | `HIGH` | `T1620`, `T1070.004` |
+| `M3-SIGMA-ENV-STEALTH-001` | Process Env | `/proc/<pid>/environ` contains `LD_PRELOAD` or `HISTFILE=/dev/null` / `HISTSIZE=0` | `HIGH` | `T1574.006`, `T1562.003` |
+| `M3-SIGMA-PERSIST-001` | Persistence | Cron / systemd entry containing `/tmp/`, `/dev/shm/`, or `curl`/`wget` piped execution | `HIGH` | `T1053.003`, `T1543.002`, `T1059.004` |
+| `M3-SIGMA-SSH-FORCED-001` | SSH Keys | `authorized_keys` line with forced `command=` execution option | `HIGH` | `T1098.004` |
+| `M3-SIGMA-TIMESTOMP-001` | Logs / Files | Empty text auth logs (`auth.log`/`syslog`/`messages`) or `statx` `MTIME_*` anomaly | `LOW` | `T1070.002`, `T1070.006` |
+| `TK_YARA_REVERSE_SHELL_OR_PRELOAD` | YARA Text | Matches `/dev/tcp/`, `bash -i`, `nc -e `, or `ld.so.preload` in artifacts | `HIGH` | `T1059.004`, `T1574.006` |
+| `M3_YARA_SUSPICIOUS_DOWNLOAD` | YARA Text | Matches download-and-execute or staging path patterns (`curl `, `\| sh`, `/tmp/`, `/dev/shm/`) | `HIGH` | `T1105`, `T1059.004` |
+
+### Cross-View, Stealth, Package & Context Chains
+
+- **5 Kernel Cross-View Checks (`crossview/checks.jsonl`):** Compares `/proc` `getdents64` vs sequential `statx` PID probe (`1..max`), `/proc/net` vs `AF_NETLINK SOCK_DIAG`, `/proc/modules` vs `/sys/module/*/initstate`, directory `getdents64` vs `statx`, and `bpf()` program enumeration.
+- **Stealth & Integrity Collectors (`collectors/stealth.py`, `packages.py`):** Detects truncated/devnull shell history (`T1562.003`), `/etc/hosts` & `/etc/resolv.conf` overrides (`T1565.001`, `T1584.002`), web shells in `/var/www` / nginx (`T1505.003`), exposed `docker.sock` (`T1611`), and `dpkg --verify` / `.md5sums` mismatches (`T1554`).
+- **Context-Aware Attack Chains (`analysis/risk_and_chains.py`):** Corroborates `CHAIN-PROC-SOCK-PERSIST` (`CRITICAL`), `CHAIN-AUTH-PRIVESC` (`HIGH`), and `CHAIN-EVASION-IMPLANT` (`HIGH`/`CRITICAL`) only when independent evidence streams corroborate, preventing single weak signals from inflating risk scores.
 
 ---
 
-## 4. Installation & Setup (Analyst Workstation)
+## 3. Where to Use & What to Avoid
 
-The supported full installation is from a source checkout using `./install.sh`. The CLI reads profiles and rules from that checkout and builds the static C collector there; a plain `pip install .` does not include the collector binary and runtime data files.
+- **Remote Live Response:** `toolkit remote collect user@host --output ./cases/c1` streams `.tar` bytes over hardened SSH (`ssh -a -T --`), automatically tags responder activity as `COLLECTOR_ACTIVITY`, and seals the case on your workstation. *(Note: remote binary attestation is explicitly marked `NOT_ATTESTED_BY_REMOTE_HOST` in `manifest.json`.)*
+- **Air-Gapped / USB Console:** Copy only `collector-c/bin/toolkit-collect-static` onto clean USB media and write to that external USB mount (`--output /mnt/usb/case.tar`).
+- **Precautions — What to Avoid:**
+  - **Never** install Python dependencies, run `./install.sh`, or run `git clone` on a compromised host.
+  - **Never** write evidence to the suspect disk (`/`, `/tmp`, `/var`); the C collector blocks same-device `st_dev` outputs (`exit=3`).
+  - **Do not** ignore `OBSERVATION_TAMPERED` or `DOCUMENTED_IMPACT` ledger notices; under confirmed L4 kernel/eBPF rootkits, capture external physical memory (`AVML`/`LiME`) before rebooting.
+  - **Do not** extract untrusted archives with raw `tar -xf`; use `toolkit verify` / `toolkit replay`.
+
+---
+
+## 4. Installation & Short Command Reference
+
+Run on your **clean analyst workstation** (tested on Python 3.11–3.14):
 
 ```bash
-# 1. Clone the repository onto your clean analyst workstation
 git clone https://github.com/AksharaM15/Toolkit.git toolkit
 cd toolkit
-
-# 2. Build the static C collector and install the `toolkit` CLI into ~/.local/bin
 ./install.sh
-
-# 3. Verify everything is ready from any directory
-toolkit --help
 toolkit doctor
 ```
 
-> **Note:** Make sure `~/.local/bin` is in your `PATH` (for example: `export PATH="$HOME/.local/bin:$PATH"`).
+*(Ensure `~/.local/bin` is on your `PATH`.)*
 
-The automated test workflow runs on Python 3.11 through 3.14. Archive extraction is implemented without the Python 3.12-only `tarfile` filter argument and rejects unsafe paths, links, duplicate entries, and oversized inputs.
+| Command | Purpose |
+| :--- | :--- |
+| `toolkit doctor` | Check Python, crypto, static C binary, profiles & Sigma/YARA rule counts |
+| `toolkit profiles list` | List collection profiles (`quick`, `standard`, `full`, `targeted`) |
+| `toolkit collect --dry-run` | Probe kernel `no_new_privs`, `Landlock`, `seccomp`, `hidepid`, and `st_dev` |
+| `toolkit collect --output DIR` | Run static collector & create signed, hash-chained case bundle (`--seccomp-only` if unprivileged) |
+| `toolkit remote collect USER@HOST --output DIR` | Stream static C collector over hardened SSH into signed local bundle |
+| `toolkit verify CASE` | Verify SHA-256 digests, Ed25519 signature & custody chain (`--json` supported) |
+| `toolkit triage CASE` | Print 60s verdict, Risk Score, correlated chains, ATT&CK map & Top-5 threats |
+| `toolkit reconstruct CASE` | Show automatic multi-stage kill-chain reconstruction, causal graph & tamper status |
+| `toolkit findings CASE` | List all context-aware Sigma, YARA, stealth & chain findings |
+| `toolkit process-tree CASE` | Show flagged processes pinned above the full parent-child tree |
+| `toolkit timeline CASE` | Print unified chronological UTC timeline across all artifacts |
+| `toolkit diff BASELINE CURRENT` | Compare baseline vs current persistence, packages, metadata, procs, sockets & DNS (`--format text\|json`) |
+| `toolkit replay CASE` | Run deterministic offline Sigma/YARA/correlation replay (`--output out.json`) |
+| `toolkit tui CASE` | Launch 4-screen colorized TUI (`1–4` tabs, `w` open HTML report, `c` open BSA cert, `q` quit) |
+| `toolkit report CASE --format html --output r.html --open` | Render print-ready white CSP-hardened HTML/MD/JSON report & open in browser |
+| `toolkit export CASE --format stix\|navigator\|plaso` | Export STIX 2.1 bundle, MITRE ATT&CK Navigator layer, or Plaso JSONL |
+| `toolkit certificate CASE --format html --output c.html --open` | Generate printable BSA Section 63 draft certificate *(requires legal counsel review)* |
+| `toolkit demo [--keep]` | Run zero-mutation live demo in `/tmp` (saved at `/tmp/toolkit-demo` with `--keep`) |
+| `toolkit benchmark [--json]` | Run kernel syscall probe, `ptrace` 0-write audit, live diff/tamper proof & regression score |
 
 ---
 
-## 5. Commands Reference & What Each Command Does
+## 5. Verification & Live Walkthrough (Mentor Demo Flow)
 
-### Setup, Health & Profiles
-| Command | What It Does |
-| :--- | :--- |
-| `toolkit --help` | Displays all available commands, command groups, and quick usage examples. |
-| `toolkit version` | Prints the installed `toolkit` version. |
-| `toolkit doctor` | Checks Python version, `cryptography`, `gcc`, `ssh`, static C binary, profiles, and Sigma/YARA rule counts. |
-| `toolkit profiles list` | Lists available acquisition profiles (`quick`, `standard`, `full`, `targeted`) and their scope. |
+Every check below runs safely on a workstation or inside an isolated VM without altering host OS files. Follow Steps 1–6 in order for a complete verification walkthrough:
 
-### Acquisition (Target & Local)
-| Command | What It Does |
-| :--- | :--- |
-| `toolkit collect --dry-run` | Probes kernel sandbox capabilities (`no_new_privs`, `Landlock` ABI, `seccomp`, `hidepid`, `st_dev`) without collecting. |
-| `toolkit collect --profile standard --output ./cases/c1` | Runs `toolkit-collect-static`, packs deterministic `bundle.tar`, generates canonical `manifest.json`, signs `manifest.sig` (Ed25519), appends `custody.jsonl`, and loads SQLite (`case.sqlite3`). Add `--seccomp-only` if testing unprivileged without `sudo`; add `--allow-same-dev` only for controlled local testing when case metadata is on the host root filesystem; add `--include-host-collectors` for Python persistence/log/dpkg checks. |
-| `toolkit remote collect user@host --output ./cases/c1` | Streams `toolkit-collect-static` over hardened SSH (`ssh -a -T --`) into `./cases/c1/bundle.tar` with custody logging. |
-| `sudo /mnt/usb/toolkit-collect-static --output /mnt/usb/c1.tar --manifest-out /mnt/usb/c1.manifest.json` | Standalone USB pendrive acquisition directly on an air-gapped suspect server (refuses same-device writes). |
-
-### Verification, Triage & Interactive Analysis (Offline)
-| Command | What It Does |
-| :--- | :--- |
-| `toolkit verify <case>` | Verifies SHA-256 digests, Ed25519 signature, and hash-chained `custody.jsonl` (`--json` for machine output). |
-| `toolkit triage <case>` | Prints the 60-second verdict, Risk Score (0–100), correlated attack chains, and Top 5 ranked threats (`--allowlist` supported). |
-| `toolkit findings <case>` | Lists all ranked Sigma, YARA, stealth, and attack-chain findings with plain-English explanations & next actions. |
-| `toolkit process-tree <case>` | Highlights flagged/deleted/evasive processes at the top, followed by the full parent-child tree. |
-| `toolkit timeline <case>` | Displays the chronological UTC timeline across persistence, logs, metadata checks, and custody events. |
-| `toolkit tui <case>` | Launches the colorized 4-screen curses terminal UI (`1`–`4` tabs, `j`/`k` scroll, `w` open HTML web report in browser, `c` open BSA certificate in browser, `q` quit). |
-| `toolkit diff <baseline> <current>` | Compares a clean baseline snapshot against a suspect snapshot for added/modified/removed persistence, packages, and file metadata. |
-| `toolkit replay <case>` | Re-evaluates a `.tar` or case directory deterministically against Sigma and YARA rules without modifying or extracting files. |
-
-### Reports, Exports & Certificates
-| Command | What It Does |
-| :--- | :--- |
-| `toolkit report <case> --format html --redact-secrets --output out.html` | Exports a visual CSP-hardened (`default-src 'none'`) HTML, Markdown, JSON, or text report with secrets redacted and prints a clickable `file://` link. |
-| `toolkit export <case> --format stix\|navigator\|plaso` | Exports findings to STIX 2.1, MITRE ATT&CK Navigator JSON, or Plaso JSONL. |
-| `toolkit certificate <case> --format html --output cert.html` | Generates a printable HTML or Markdown draft Bharatiya Sakshya Adhiniyam (BSA) Section 63 electronic evidence certificate with clickable `file://` link *(requires legal review)*. |
-
----
-
-## 6. Self-Check, Verification & Live Walkthrough (Pre-Incident Lab)
-
-Anyone reviewing or evaluating `toolkit` can verify every security guardrail, rootkit bypass, cryptographic proof, and detection rule in under 2 minutes—**safely in `/tmp` without altering the host OS**.
-
-### Step 1 — Workstation Readiness Check
+### Step 1 — Verify Toolchain & Kernel Sandbox
 ```bash
-toolkit --help
 toolkit doctor
+toolkit collect --dry-run
 ```
-- **What we are checking:** Confirms the static C collector (`toolkit-collect-static`), `cryptography` (Ed25519), collection profiles, and Sigma/YARA rules are installed cleanly.
-- **Why it matters:** Ensures the analyst workstation is ready offline before touching an incident.
+**Expected:** `collector_c_static_exists: true`, `sigma_rules_count >= 6`, `yara_rules_count >= 2`, and `--dry-run` prints `no_new_privs=true`, `seccomp=true`, and active `landlock` ABI status.
 
-### Step 2 — Live End-to-End Acquisition, Rootkit Bypass & Triage (`toolkit demo --keep`)
+### Step 2 — Run Live Rootkit Bypass, Zero-Write & Reconstruction Demo
 ```bash
 toolkit demo --keep
 ```
-- **What is happening & what we are checking:**
-  1. **Kernel Sandbox & Write Refusal:** Verifies `PR_SET_NO_NEW_PRIVS`, `Landlock`, and `seccomp-bpf` read-only locks, and confirms `--output /var/tmp/...` is refused (`exit=3`) because its block device (`st_dev`) matches the host disk.
-  2. **Zero-Write Syscall Audit:** Traces every syscall via `ptrace_write_audit` to prove `open_write_count=0`, `write_non_stdio_count=0`, and `fs_mutate_count=0`.
-  3. **Live Deleted-Binary & `LD_PRELOAD` Attack Simulation:** Spawns a deleted `/tmp` executable with anonymous `RWX` memory and `HISTFILE=/dev/null`, plus a second process hidden from `libc` `ls /proc` by `LD_PRELOAD`.
-  4. **Bypass, Recovery & Corroborated Triage:** `toolkit-collect-static` bypasses `LD_PRELOAD` via raw syscalls, recovers the deleted binary from `/proc/<pid>/exe`, verifies SHA-256 + Ed25519 + `custody.jsonl`, and surfaces `CHAIN-EVASION-IMPLANT` + `M3-SIGMA-ENV-STEALTH-001` + `M3-SIGMA-VOLATILE-001` in the Top-5 Risk Ranker.
-- **Expected result:** All 5 steps print `[PASS]`, verdict shows `HIGH RISK`, and clickable `file:///tmp/toolkit-demo/report.html` + `file:///tmp/toolkit-demo/bsa_s63_certificate.html` links are generated.
+**What this proves dynamically:**
+1. Enforces kernel read-only locks and refuses writing output onto `/var/tmp` (`exit=3`).
+2. Audits `toolkit-collect-static` via `ptrace_write_audit` (`open_write_count=0`, `write_non_stdio_count=0`, `fs_mutate_count=0`).
+3. Spawns an unlinked `/tmp` RWX process (`HISTFILE=/dev/null`) plus an `LD_PRELOAD`-hidden process unseen by `ls /proc`.
+4. Captures the hidden PID via raw syscalls, recovers the deleted ELF binary, verifies SHA-256 + Ed25519 + `custody.jsonl`, and outputs a live risk verdict with clickable `file:///tmp/toolkit-demo/report.html` and `bsa_s63_certificate.html` links.
 
-### Step 3 — Inspect Integrity, Interactive TUI & Web Views
+### Step 3 — Inspect Tamper Check, Attack Reconstruction, Timeline & Interactive TUI
 ```bash
 toolkit verify /tmp/toolkit-demo
-toolkit triage /tmp/toolkit-demo
+toolkit reconstruct /tmp/toolkit-demo
+toolkit timeline /tmp/toolkit-demo | head -n 20
 toolkit tui /tmp/toolkit-demo
 ```
-- **Inside the TUI (`toolkit tui /tmp/toolkit-demo`):**
-  - `1` **Triage:** Executive verdict, Risk Score (`0–100`), correlated attack chains, and Top 5 ranked threats with plain-English `Why:` and `Action:`.
-  - `2` **Findings:** Full ranked list of Sigma, YARA, stealth, and chain hits.
-  - `3` **Processes:** Flagged/deleted/evasive processes pinned at the top above the parent-child tree.
-  - `4` **Proof & CrossView:** Manifest/Ed25519/custody checks, all 5 cross-view checks, and the Forensic Impact Ledger.
-  - **`w` / `c` keys:** Directly generate and open the **Visual HTML Report** (`w`) or **Printable BSA Section 63 Certificate** (`c`) in your web browser (`file://`).
+**Inside `toolkit tui`:** Navigate `1` **Triage**, `2` **Findings**, `3` **Processes**, `4` **Proof & CrossView**. Press **`w`** to open the clean white HTML incident report in your browser, **`c`** to open the BSA Section 63 draft certificate, and **`q`** to exit.
 
-### Step 4 — Performance, Syscall Overhead & Blind Accuracy Benchmark (`toolkit benchmark`)
+### Step 4 — Live Syscall Probe, Dynamic Tamper Detection & Benchmark
 ```bash
 toolkit benchmark
 ```
-- **What we are checking:** Measures `statx` vs `fstatat` speed, `seccomp-bpf` filter overhead, `Landlock` setup time, `O_NOATIME` `EPERM` fallback, `quick` vs `standard` runtime/size, `ptrace` zero-write count, and blind ground-truth scoring across clean + Tier L1–L3 cases.
-- **Expected result:** `quick` finishes in ~200–250 ms, `ptrace` reports 0 write violations, and blind detection scores `Precision: 1.00 | Recall: 1.00` (`FP=0, FN=0`). *(Pass `--json` for raw machine output.)*
+**What this checks live:**
+- Measures live `statx` vs `fstatat`, `seccomp-bpf` per-call overhead, `Landlock` setup latency, and `O_NOATIME` `EPERM` fallback.
+- Traces `quick` and `standard` profiles via `ptrace` (`0` filesystem mutations).
+- Collects a live baseline vs compromised snapshot dynamically, tests `toolkit diff` process drift, proves `toolkit verify` catches injected `.tar` byte flips, `custody.jsonl` edits, and forged `manifest.sig` signatures, and verifies Clean + Tier L1–L3 rule regression (`Precision: 1.00 | Recall: 1.00`).
 
-### Step 5 — Full Automated Test Suite (33 Tests)
+### Step 5 — Full Automated Test Suite
 ```bash
-python3 -m unittest \
-  tests/test_member1_e2e.py \
-  tests/units/test_evidence_integrity.py \
-  tests/units/test_member3_validation.py \
-  tests/units/test_risk_and_stealth.py \
-  tests/adversarial/test_collector_adversarial.py \
-  tests/fuzz/test_parser_fuzz.py \
-  tests/vm_ci/test_cli_end_to_end.py -v
+python3 -m unittest discover -s tests/units -v
+python3 -m unittest discover -s tests/fuzz -v
+python3 -m unittest discover -s tests/adversarial -v
+python3 -m unittest discover -s tests/vm_ci -v
+python3 -m unittest discover -s tests -p "test_member1_e2e.py" -v
 ```
-- **What we are checking:** Covers collector guardrails, hostile tar/JSONL fuzzing, custody tamper detection, stealth/DNS/webshell detectors, cross-domain chains, allowlist filtering, and the full CLI pipeline.
+Runs all unit, integrity, remote-case packaging, safe-tar-extraction, adversarial C collector, parser fuzzing, risk/stealth, baseline-diff, tamper-detection, and end-to-end CLI integration tests (matching `.github/workflows/tests.yml`).
 
-### Step 6 — Disposable VM Attack Testing (Optional, Isolated VM Only)
-**Precautions:** **ONLY** run `setup_tier*.sh` inside an **isolated, disposable VM or container** (never on your workstation or a production server). Scripts refuse to execute without `--confirm-lab-vm` and support `--cleanup`.
-
+### Step 6 — Disposable Lab VM Compromise Tiers *(Isolated VM Only)*
+Tier setup scripts modify `/etc/cron.d`, `/etc/systemd/system`, `/var/log/auth.log`, or `/etc/ld.so.preload` and refuse to run without `--confirm-lab-vm`:
 ```bash
-# Inside a disposable Ubuntu LTS lab VM (as root):
-sudo toolkit lab run-tier 1 --confirm-lab-vm   # Cron, systemd unit, SSH command=, deleted /tmp binary
-sudo toolkit lab run-tier 2 --confirm-lab-vm   # Zero-byte auth.log + timestomped file
-sudo toolkit lab run-tier 3 --confirm-lab-vm   # Userland LD_PRELOAD hiding test
-sudo toolkit lab run-tier 4 --confirm-lab-vm   # Kernel taint / module / eBPF / AVML baseline check
+sudo toolkit lab run-tier 1 --confirm-lab-vm   # Cron, systemd, SSH command=, deleted binary
+sudo toolkit lab run-tier 2 --confirm-lab-vm   # Log wipe + statx timestomped binary
+sudo toolkit lab run-tier 3 --confirm-lab-vm   # Userland LD_PRELOAD hook test
+sudo toolkit lab run-tier 4 --confirm-lab-vm   # Kernel taint, module & eBPF visibility check
 
-# Revert planted artifacts when done:
+# Clean up planted VM artifacts:
 sudo toolkit lab run-tier 1 --confirm-lab-vm --cleanup
 ```
 
 ---
 
-## 7. Architecture Documentation & Team
+## 6. Architecture Docs & Team
 
 - Deep-dive docs: [docs/architecture.md](docs/architecture.md) · [docs/threat-model.md](docs/threat-model.md) · [docs/evidence-format.md](docs/evidence-format.md) · [docs/kernel-compat-and-fallbacks.md](docs/kernel-compat-and-fallbacks.md) · [docs/limitations.md](docs/limitations.md)
 - **Project:** Linux Host Forensics and Triage Toolkit for Compromised Servers (`toolkit`)
-- **Team:** Akshar Maheshwari, Om Chandra, Tusar Jha · **Mentor:** Aabhaas Singhal
+- **Team:** Akshar Maheshwari · Om Chandra · Tusar Jha
+- **Mentor:** Aabhaas Singhal
