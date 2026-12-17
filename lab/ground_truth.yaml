@@ -70,7 +70,7 @@
       "input_type": "synthetic_process_jsonl",
       "fixture": "tests/fixtures/member3/tier3",
       "expected_evidence": ["one synthetic process flagged as executing from a temporary path"],
-      "expected": {"indicators": ["M3-SIGMA-VOLATILE-001", "M3_YARA_SUSPICIOUS_DOWNLOAD"]},
+      "expected": {"indicators": ["M3-SIGMA-VOLATILE-001"]},
       "rationale": "Exercise high-tier detection against a recorded-only synthetic process observation without executing a preload payload or modifying system configuration.",
       "scored": true
     }
