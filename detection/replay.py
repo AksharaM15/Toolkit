@@ -296,6 +296,7 @@ def replay_case(
         if "logs" in low and isinstance(payload, dict):
             logs["logs"].extend(payload.get("logs", []))
             logs["file_metadata_checks"].extend(payload.get("file_metadata_checks", []))
+            logs.setdefault("auth_events", []).extend(payload.get("auth_events", []))
             logs.setdefault("collected_at_utc", payload.get("collected_at_utc"))
         if "package" in low and isinstance(payload, dict):
             packages["dpkg_md5_mismatches"].extend(payload.get("dpkg_md5_mismatches", []))
