@@ -278,24 +278,37 @@ def replay_case(
     persistence: dict[str, Any] = {"items": []}
     logs: dict[str, Any] = {"logs": [], "file_metadata_checks": []}
     packages: dict[str, Any] = {"dpkg_md5_mismatches": [], "dpkg_packages": []}
+    stealth: dict[str, Any] = {"items": []}
+    host_info: dict[str, Any] = {}
     volatile_processes: list[dict[str, Any]] = []
     crossview: list[dict[str, Any]] = []
+    impact_ledger: list[dict[str, Any]] = []
     for rel_path, payload in parsed_payloads.items():
         low = rel_path.lower()
+        if low.endswith("host_info.json") and isinstance(payload, dict):
+            host_info = payload
         if "persistence" in low and isinstance(payload, dict):
             persistence["items"].extend(payload.get("items", []))
+            persistence.setdefault("collected_at_utc", payload.get("collected_at_utc"))
         if "logs" in low and isinstance(payload, dict):
             logs["logs"].extend(payload.get("logs", []))
             logs["file_metadata_checks"].extend(payload.get("file_metadata_checks", []))
+            logs.setdefault("collected_at_utc", payload.get("collected_at_utc"))
         if "package" in low and isinstance(payload, dict):
             packages["dpkg_md5_mismatches"].extend(payload.get("dpkg_md5_mismatches", []))
             packages["dpkg_packages"].extend(payload.get("dpkg_packages", []))
+            packages.setdefault("collected_at_utc", payload.get("collected_at_utc"))
+        if "stealth" in low and isinstance(payload, dict):
+            stealth["items"].extend(payload.get("items", []))
+            stealth.setdefault("collected_at_utc", payload.get("collected_at_utc"))
         if "process" in low:
             process_values = payload if isinstance(payload, list) else payload.get("processes", []) if isinstance(payload, dict) else []
             if isinstance(process_values, list):
                 volatile_processes.extend(item for item in process_values if isinstance(item, dict))
         if "crossview" in low or "checks.jsonl" in low:
             crossview.extend(payload if isinstance(payload, list) else [payload] if isinstance(payload, dict) else [])
+        if "impact_ledger" in low:
+            impact_ledger.extend(payload if isinstance(payload, list) else [payload] if isinstance(payload, dict) else [])
 
     sigma_dir = Path(sigma_rule_dir) if sigma_rule_dir else DEFAULT_SIGMA_RULES
     yara_dir = Path(yara_rule_dir) if yara_rule_dir else DEFAULT_YARA_RULES
@@ -313,6 +326,12 @@ def replay_case(
         persistence_data=persistence if persistence["items"] else None,
         logs_and_files_data=logs if logs["logs"] or logs["file_metadata_checks"] else None,
         custody_events=custody_events,
+        volatile_processes=volatile_processes or None,
+        crossview_checks=crossview or None,
+        impact_ledger=impact_ledger or None,
+        packages_data=packages if packages["dpkg_md5_mismatches"] else None,
+        stealth_data=stealth if stealth["items"] else None,
+        host_info=host_info or None,
     )
     findings = sigma_findings + yara_findings + leads
     findings.sort(key=lambda item: (str(item.get("id", item.get("type", ""))), str(item.get("path", item.get("artifact_path", "")))))

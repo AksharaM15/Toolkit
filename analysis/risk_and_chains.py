@@ -7,6 +7,8 @@ import tarfile
 from pathlib import Path
 from typing import Any
 
+from .reconstruct import assess_tampering, build_mitre_matrix, extract_technique_ids, reconstruct_attack
+
 _SEVERITY_WEIGHT = {"CRITICAL": 42, "HIGH": 32, "MEDIUM": 20, "LOW": 10, "INFO": 4}
 _CONFIDENCE_WEIGHT = {"HIGH": 33, "MEDIUM": 20, "LOW": 8}
 _QUALITY_WEIGHT = {
@@ -221,6 +223,7 @@ def build_attack_chains(
             "evidence_quality": "CONSISTENT",
             "title": "Process-to-Socket-to-Persistence Kill Chain",
             "path": str(susp_procs[0].get("exe_path") or matched_pers[0].get("path") or "multi-artifact"),
+            "tags": ["attack.execution", "attack.persistence", "attack.t1059.004", "attack.t1053.003", "attack.t1571"],
             "details": {
                 "suspicious_pids": [p["pid"] for p in susp_procs[:5]],
                 "active_sockets_count": len(non_loop_socks),
@@ -243,6 +246,7 @@ def build_attack_chains(
             "evidence_quality": "CONSISTENT",
             "title": "Auth-to-Privilege-Escalation Chain",
             "path": str(auth_susp[0].get("path") or priv_signals[0].get("path")),
+            "tags": ["attack.persistence", "attack.privilege_escalation", "attack.t1098.004", "attack.t1548"],
             "details": {
                 "auth_paths": [a.get("path") for a in auth_susp[:3]],
                 "privesc_paths": [p.get("path") for p in priv_signals[:3]],
@@ -258,13 +262,23 @@ def build_attack_chains(
     ]
     zero_logs = [l for l in extra.get("log_items", []) if (l.get("meta") or {}).get("zero_byte_anomaly")]
     stealth_evasion = [s for s in extra.get("stealth_items", []) if s.get("category") in ("shell_history", "webshell", "dns_hijack")]
-    implant_procs = [
-        p for p in non_self
-        if (p.get("flags") or {}).get("exe_deleted")
-        or (p.get("flags") or {}).get("exe_memfd")
-        or (p.get("flags") or {}).get("exec_from_tmp_or_shm")
-        or int((p.get("flags") or {}).get("anon_rwx_count") or 0) > 0
-    ]
+    implant_procs = sorted(
+        (
+            p for p in non_self
+            if (p.get("flags") or {}).get("exe_deleted")
+            or (p.get("flags") or {}).get("exe_memfd")
+            or (p.get("flags") or {}).get("exec_from_tmp_or_shm")
+            or int((p.get("flags") or {}).get("anon_rwx_count") or 0) > 0
+        ),
+        key=lambda p: (
+            int(bool((p.get("flags") or {}).get("exe_deleted"))),
+            int(bool((p.get("flags") or {}).get("exe_memfd"))),
+            int(bool((p.get("flags") or {}).get("exec_from_tmp_or_shm"))),
+            int(bool((p.get("flags") or {}).get("env_hist_evasion") or (p.get("flags") or {}).get("env_ld_preload"))),
+            int((p.get("flags") or {}).get("anon_rwx_count") or 0),
+        ),
+        reverse=True,
+    )
     implant_pids = {p.get("pid") for p in implant_procs}
     independent_evasive_procs = [p for p in evasive_procs if p.get("pid") not in implant_pids]
     malware_findings = [
@@ -289,6 +303,7 @@ def build_attack_chains(
             "evidence_quality": "OBSERVATION_TAMPERED" if tampered_cv else "CONSISTENT",
             "title": "Anti-Forensics Evasion Corroborated with Implant Activity",
             "path": lead_target,
+            "tags": (["attack.defense_evasion", "attack.t1014"] if tampered_cv else ["attack.defense_evasion"]) + ["attack.t1574.006", "attack.t1562.003", "attack.t1070.004"],
             "details": {
                 "tampered_domains": [c.get("domain") for c in tampered_cv],
                 "evasive_pids": [p["pid"] for p in (evasive_procs + independent_evasive_procs)[:5]],
@@ -312,20 +327,36 @@ def enrich_and_rank_report(
     processes = report.get("processes", [])
     raw_findings = list(report.get("findings", []))
 
-    # Add collected stealth items as structured findings if present
+    _stealth_tags = {
+        "shell_history": ["attack.defense_evasion", "attack.t1562.003"],
+        "dns_hijack": ["attack.impact", "attack.t1565.001", "attack.t1584.002"],
+        "webshell": ["attack.persistence", "attack.t1505.003"],
+        "container_escape": ["attack.privilege_escalation", "attack.t1611"],
+    }
     for st in extra.get("stealth_items", []):
+        cat = str(st.get("category", "gen"))
         raw_findings.append({
-            "id": f"STEALTH-{str(st.get('category', 'GEN')).upper()}",
+            "id": f"STEALTH-{cat.upper()}",
             "type": "STEALTH_DETECTION",
             "severity": st.get("severity", "MEDIUM"),
             "title": f"Stealth anomaly ({st.get('category')}): {', '.join(st.get('anomalies', []))}",
             "path": st.get("path"),
+            "tags": _stealth_tags.get(cat, ["attack.defense_evasion"]),
             "consistency": st.get("consistency", "CONSISTENT"),
             "details": st,
         })
 
-    # Flag volatile process environment stealth or anon RWX even if only one rule matched
+    _lead_tags = {
+        "PERSISTENCE_LEAD": ["attack.persistence", "attack.t1053.003", "attack.t1543.002"],
+        "PACKAGE_HASH_MISMATCH": ["attack.persistence", "attack.t1554"],
+        "CROSSVIEW_DISCREPANCY": ["attack.defense_evasion", "attack.t1014"],
+        "TRUNCATED_OR_ZERO_BYTE_LOG": ["attack.defense_evasion", "attack.t1070.002"],
+        "SUSPICIOUS_VOLATILE_PROCESS": ["attack.execution", "attack.t1059.004", "attack.t1620"],
+        "FILE_METADATA_ANOMALY": ["attack.defense_evasion", "attack.t1070.006"],
+    }
+
     proc_by_pid = {p.get("pid"): p for p in processes if isinstance(p.get("pid"), int)}
+    _service_parents = {"nginx", "apache2", "httpd", "php-fpm", "sshd", "cron", "systemd"}
     chains = build_attack_chains(processes, extra, raw_findings)
 
     combined = chains + raw_findings
@@ -339,6 +370,9 @@ def enrich_and_rank_report(
         pid_val = ev.get("pid") or item.get("pid")
         proc = proc_by_pid.get(pid_val) if isinstance(pid_val, int) else None
 
+        if proc and (proc.get("flags") or {}).get("collector_self"):
+            muted_count += 1
+            continue
         if fid in allow["ignored_rule_ids"] or path_val in allow["ignored_paths"]:
             muted_count += 1
             continue
@@ -346,8 +380,21 @@ def enrich_and_rank_report(
             muted_count += 1
             continue
 
+        tags = sorted(set(item.get("tags") or []) | set(_lead_tags.get(str(item.get("type", "")), [])))
+        parent_proc = proc_by_pid.get(proc.get("ppid")) if proc else None
+        parent_comm = str(parent_proc.get("comm", "")) if parent_proc else ""
+        parent_anomaly = bool(
+            proc and parent_comm.lower() in _service_parents
+            and (
+                (proc.get("flags") or {}).get("exe_deleted")
+                or (proc.get("flags") or {}).get("exec_from_tmp_or_shm")
+                or (proc.get("flags") or {}).get("exe_memfd")
+            )
+        )
+        corroborated = len(chains) > 0 or parent_anomaly or item.get("type") in ("ATTACK_CHAIN", "SIGMA_DETECTION", "PACKAGE_HASH_MISMATCH")
+
         sev = str(item.get("severity", "MEDIUM")).upper()
-        conf = str(item.get("confidence") or ("HIGH" if item.get("type") in ("ATTACK_CHAIN", "SIGMA_DETECTION", "PACKAGE_HASH_MISMATCH") else "MEDIUM")).upper()
+        conf = str(item.get("confidence") or ("HIGH" if corroborated else "MEDIUM")).upper()
         qual = str(item.get("evidence_quality") or item.get("consistency") or (proc.get("consistency") if proc else "CONSISTENT")).upper()
         score = compute_risk_score(sev, conf, qual)
         why, next_action = _explain_finding(fid, item)
@@ -357,12 +404,22 @@ def enrich_and_rank_report(
         if proc and path_val in ("", "volatile/processes.jsonl"):
             display_target = f"pid={proc.get('pid')} ({proc.get('exe_path') or proc.get('comm')})"
         enriched.update({
+            "tags": tags,
+            "mitre_techniques": extract_technique_ids(tags),
             "risk_score": score,
             "confidence": conf,
             "evidence_quality": qual,
             "display_path": display_target,
             "why_it_matters": why,
             "recommended_action": next_action,
+            "context": {
+                "pid": proc.get("pid") if proc else None,
+                "ppid": proc.get("ppid") if proc else None,
+                "parent_comm": parent_comm or None,
+                "uid": proc.get("uid") if proc else None,
+                "parent_anomaly": parent_anomaly,
+                "corroborated": corroborated,
+            },
         })
         ranked.append(enriched)
 
@@ -378,6 +435,10 @@ def enrich_and_rank_report(
     else:
         verdict = "CLEAN / LOW RISK"
 
+    mitre_matrix = build_mitre_matrix(ranked)
+    reconstructed = reconstruct_attack(processes, extra, ranked, report.get("timeline", []))
+    tamper = assess_tampering(report.get("integrity") or {}, extra, processes)
+
     enriched_report = dict(report)
     enriched_report.update({
         "overall_risk_score": overall_score,
@@ -386,6 +447,9 @@ def enrich_and_rank_report(
         "attack_chains": chains,
         "ranked_findings": ranked,
         "top_5": ranked[:5],
+        "mitre_attack": mitre_matrix,
+        "reconstructed_attack": reconstructed,
+        "tamper_assessment": tamper,
         "host_info": extra.get("host_info", {}),
         "sockets_count": len(extra.get("sockets", [])),
         "crossview_checks": extra.get("crossview", []),

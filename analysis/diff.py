@@ -1,4 +1,4 @@
-"""Baseline vs. current snapshot comparison for persistence items, file metadata, and packages."""
+"""Baseline vs. current snapshot comparison across persistence, packages, file metadata, volatile state, cross-view, and stealth."""
 
 from __future__ import annotations
 
@@ -14,13 +14,31 @@ def _index_by_path(items: list[dict[str, Any]], key: str = "path") -> dict[str, 
     return indexed
 
 
+def _proc_signature(proc: dict[str, Any]) -> str:
+    exe = str(proc.get("exe_path") or "").replace(" (deleted)", "").strip()
+    comm = str(proc.get("comm") or "").strip()
+    return f"{comm}:{exe or 'no-exe'}"
+
+
+def _socket_signature(sock: dict[str, Any]) -> tuple[str, str, int, str, int, str]:
+    return (
+        str(sock.get("protocol") or ""),
+        str(sock.get("local_addr") or ""),
+        int(sock.get("local_port") or 0),
+        str(sock.get("remote_addr") or ""),
+        int(sock.get("remote_port") or 0),
+        str(sock.get("state") or ""),
+    )
+
+
 def diff_snapshots(
     baseline: dict[str, Any],
     current: dict[str, Any],
 ) -> dict[str, Any]:
     """
-    Compare a baseline collection snapshot against a current snapshot.
-    Expects optional keys: 'persistence', 'logs_and_files', 'packages'.
+    Compare a baseline collection snapshot against a current snapshot across:
+    persistence, dpkg packages, file metadata, volatile processes, sockets,
+    cross-view tamper checks, and stealth/DNS config baselines.
     """
     base_pers = _index_by_path((baseline.get("persistence") or {}).get("items", []))
     curr_pers = _index_by_path((current.get("persistence") or {}).get("items", []))
@@ -88,13 +106,111 @@ def diff_snapshots(
         if diffs:
             metadata_changes.append({"path": path, "diffs": diffs})
 
+    # Volatile executable baselines (keyed by comm:exe to avoid transient PID churn)
+    base_procs = {
+        _proc_signature(p): p
+        for p in (baseline.get("processes") or [])
+        if not (p.get("flags") or {}).get("collector_self")
+    }
+    curr_procs = {
+        _proc_signature(p): p
+        for p in (current.get("processes") or [])
+        if not (p.get("flags") or {}).get("collector_self")
+    }
+    process_changes: list[dict[str, Any]] = []
+    for sig in sorted(set(base_procs) | set(curr_procs)):
+        bp = base_procs.get(sig)
+        cp = curr_procs.get(sig)
+        if bp is None and cp is not None:
+            flags = cp.get("flags") or {}
+            flagged = any([
+                flags.get("exe_deleted"),
+                flags.get("exe_memfd"),
+                flags.get("exec_from_tmp_or_shm"),
+                flags.get("env_ld_preload"),
+                flags.get("env_hist_evasion"),
+                int(flags.get("anon_rwx_count") or 0) > 0,
+            ])
+            process_changes.append({
+                "signature": sig,
+                "change": "NEW_PROCESS",
+                "pid": cp.get("pid"),
+                "exe_path": cp.get("exe_path"),
+                "suspicious": flagged,
+            })
+        elif cp is None and bp is not None:
+            process_changes.append({
+                "signature": sig,
+                "change": "EXITED_PROCESS",
+                "pid": bp.get("pid"),
+                "exe_path": bp.get("exe_path"),
+            })
+
+    # Network sockets baseline comparison (listening & established endpoints)
+    base_socks = {_socket_signature(s) for s in (baseline.get("sockets") or [])}
+    curr_socks = {_socket_signature(s) for s in (current.get("sockets") or [])}
+    socket_changes: list[dict[str, Any]] = []
+    for tup in sorted(curr_socks - base_socks):
+        socket_changes.append({
+            "change": "NEW_SOCKET",
+            "protocol": tup[0],
+            "local": f"{tup[1]}:{tup[2]}",
+            "remote": f"{tup[3]}:{tup[4]}",
+            "state": tup[5],
+        })
+    for tup in sorted(base_socks - curr_socks):
+        socket_changes.append({
+            "change": "CLOSED_SOCKET",
+            "protocol": tup[0],
+            "local": f"{tup[1]}:{tup[2]}",
+            "remote": f"{tup[3]}:{tup[4]}",
+            "state": tup[5],
+        })
+
+    # Cross-view state drift
+    base_cv = {c.get("domain"): c for c in (baseline.get("crossview") or []) if c.get("domain")}
+    curr_cv = {c.get("domain"): c for c in (current.get("crossview") or []) if c.get("domain")}
+    crossview_changes: list[dict[str, Any]] = []
+    for dom in sorted(set(base_cv) | set(curr_cv)):
+        bc = base_cv.get(dom, {})
+        cc = curr_cv.get(dom, {})
+        if bc.get("status") != cc.get("status"):
+            crossview_changes.append({
+                "domain": dom,
+                "baseline_status": bc.get("status"),
+                "current_status": cc.get("status"),
+            })
+
+    # Stealth/DNS snapshot hash comparison
+    base_snaps = _index_by_path((baseline.get("stealth") or {}).get("snapshots", []))
+    curr_snaps = _index_by_path((current.get("stealth") or {}).get("snapshots", []))
+    stealth_changes: list[dict[str, Any]] = []
+    for path in sorted(set(base_snaps) | set(curr_snaps)):
+        bs = base_snaps.get(path, {})
+        cs = curr_snaps.get(path, {})
+        if bs.get("sha256") != cs.get("sha256"):
+            stealth_changes.append({
+                "path": path,
+                "change": "MODIFIED" if (bs and cs) else ("ADDED" if cs else "REMOVED"),
+                "baseline_sha256": bs.get("sha256"),
+                "current_sha256": cs.get("sha256"),
+            })
+
     return {
         "summary": {
             "persistence_changes": len(persistence_changes),
             "package_changes": len(package_changes),
             "metadata_changes": len(metadata_changes),
+            "process_changes": len(process_changes),
+            "socket_changes": len(socket_changes),
+            "crossview_changes": len(crossview_changes),
+            "stealth_changes": len(stealth_changes),
         },
         "persistence_changes": persistence_changes,
         "package_changes": package_changes,
         "metadata_changes": metadata_changes,
+        "process_changes": process_changes,
+        "socket_changes": socket_changes,
+        "crossview_changes": crossview_changes,
+        "stealth_changes": stealth_changes,
     }
