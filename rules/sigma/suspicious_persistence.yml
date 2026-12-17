@@ -11,5 +11,5 @@
     "condition": "selection_temp or (selection_download and selection_pipe)"
   },
   "level": "high",
-  "tags": ["attack.persistence", "attack.execution"]
+  "tags": ["attack.persistence", "attack.execution", "attack.t1053.003", "attack.t1543.002", "attack.t1059.004"]
 }

@@ -8,7 +8,8 @@ from typing import Any
 
 def build_navigator_layer(report: dict[str, Any], name: str = "Toolkit Findings") -> dict[str, Any]:
     techniques: dict[str, dict[str, Any]] = {}
-    for finding in report.get("findings", []):
+    items = report.get("ranked_findings") or report.get("findings", [])
+    for finding in items:
         for tag in finding.get("tags", []):
             match = re.fullmatch(r"attack\.(t[0-9]{4}(?:\.[0-9]{3})?)", str(tag), re.IGNORECASE)
             if not match:

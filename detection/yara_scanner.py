@@ -15,6 +15,7 @@ from typing import Any
 from .sigma_engine import RuleFormatError
 
 _RULE_RE = re.compile(r"\brule\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{(.*?)\n\}", re.DOTALL)
+_META_RE = re.compile(r"(?m)^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*\"((?:\\.|[^\"\\])*)\"\s*$")
 _STRING_RE = re.compile(
     r"(?m)^\s*(\$[A-Za-z_][A-Za-z0-9_]*)\s*=\s*((?:\"(?:\\.|[^\"\\])*\")|(?:'(?:\\.|[^'\\])*'))\s*(nocase)?\s*$"
 )
@@ -29,10 +30,16 @@ def load_yara_rules(rule_dir: str | Path) -> list[dict[str, Any]]:
         source = path.read_text(encoding="utf-8")
         for match in _RULE_RE.finditer(source):
             name, body = match.groups()
+            meta_section = re.search(r"\bmeta\s*:(.*?)(?=\bstrings\s*:|\bcondition\s*:)", body, re.DOTALL)
             strings_section = re.search(r"\bstrings\s*:(.*?)(?=\bcondition\s*:)", body, re.DOTALL)
             condition_match = re.search(r"\bcondition\s*:(.*)", body, re.DOTALL)
             if not condition_match:
                 raise RuleFormatError(f"{path}:{name}: missing condition")
+            meta: dict[str, str] = {}
+            if meta_section:
+                for m_match in _META_RE.finditer(meta_section.group(1)):
+                    meta[m_match.group(1).lower()] = m_match.group(2)
+            tags = [t.strip() for t in meta.get("attack", "").split(",") if t.strip()]
             strings: dict[str, tuple[str, bool]] = {}
             if strings_section:
                 for string_match in _STRING_RE.finditer(strings_section.group(1)):
@@ -43,7 +50,15 @@ def load_yara_rules(rule_dir: str | Path) -> list[dict[str, Any]]:
                 raise RuleFormatError(f"{path}:{name}: no supported string definitions")
             if condition not in ("any of them", "all of them") and not re.fullmatch(r"\$[A-Za-z_][A-Za-z0-9_]*", condition):
                 raise RuleFormatError(f"{path}:{name}: unsupported condition {condition!r}")
-            rules.append({"id": name, "source": path.name, "strings": strings, "condition": condition})
+            rules.append({
+                "id": name,
+                "title": meta.get("description") or name,
+                "severity": meta.get("severity", "HIGH").upper(),
+                "tags": sorted(set(tags)),
+                "source": path.name,
+                "strings": strings,
+                "condition": condition,
+            })
     return rules
 
 
@@ -75,15 +90,18 @@ def scan_text(text: str, rule: dict[str, Any], source: str | None = None) -> dic
         matched = condition[1:] in found
     if not matched:
         return None
-    return {
+    finding: dict[str, Any] = {
         "id": rule["id"],
-        "title": rule["id"],
-        "severity": "HIGH",
+        "title": rule.get("title") or rule["id"],
+        "severity": rule.get("severity", "HIGH"),
         "type": "YARA_DETECTION",
         "source": rule["source"],
         "matched_strings": sorted(found),
         "artifact_path": source,
     }
+    if rule.get("tags"):
+        finding["tags"] = rule["tags"]
+    return finding
 
 
 def scan_records(records: list[dict[str, Any]], rule_dir: str | Path) -> list[dict[str, Any]]:

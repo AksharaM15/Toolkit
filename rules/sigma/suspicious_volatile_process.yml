@@ -11,5 +11,5 @@
     "condition": "selection_deleted or selection_memfd or selection_temporary"
   },
   "level": "high",
-  "tags": ["attack.defense_evasion", "attack.execution"]
+  "tags": ["attack.defense_evasion", "attack.execution", "attack.t1620", "attack.t1070.004"]
 }
