@@ -15,6 +15,7 @@ except ImportError:  # pragma: no cover - same fallback as evidence modules
 
 from analysis.correlate import correlate_findings
 from analysis.timeline import build_timeline
+from analysis.host_rules import scan_host_files
 from .sigma_engine import scan_events
 from .yara_scanner import scan_records
 
@@ -269,6 +270,8 @@ def replay_case(
     for rel_path, raw in files.items():
         if rel_path in {"manifest.json", "manifest.sig", "custody.jsonl"}:
             continue
+        if rel_path.startswith("host/"):  # raw suspect files, read by host_rules
+            continue
         parsed, payload = _read_records(rel_path, raw)
         if payload is not None:
             parsed_payloads[rel_path] = payload
@@ -333,7 +336,7 @@ def replay_case(
         stealth_data=stealth if stealth["items"] else None,
         host_info=host_info or None,
     )
-    findings = sigma_findings + yara_findings + leads
+    findings = sigma_findings + yara_findings + leads + scan_host_files(files)
     findings.sort(key=lambda item: (str(item.get("id", item.get("type", ""))), str(item.get("path", item.get("artifact_path", "")))))
     manifest_status = _verify_manifest(files, public_key_path)
     manifest_case = manifest_status.get("case_id")
