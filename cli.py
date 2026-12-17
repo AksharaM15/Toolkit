@@ -54,6 +54,7 @@ from tui.views import process_tree as process_tree_view  # noqa: E402
 from tui.views import triage as triage_view  # noqa: E402
 
 TOOLKIT_VERSION = "0.2.0"
+KEY_DIR = Path.home() / ".config" / "toolkit" / "keys"
 COLLECTOR_BIN = REPO_ROOT / "collector-c" / "bin" / "toolkit-collect-static"
 PROFILES_DIR = REPO_ROOT / "profiles"
 LAB_DIR = REPO_ROOT / "lab"
@@ -360,9 +361,7 @@ def _cmd_local_collect(args: argparse.Namespace) -> int:
     priv_key = Path(args.sign_key) if args.sign_key else None
     pub_key: Path | None = None
     if priv_key is None:
-        priv_key = out_dir / "keys" / "ed25519_priv.pem"
-        pub_key = out_dir / "keys" / "ed25519_pub.pem"
-        generate_ed25519_keypair(priv_key, pub_key)
+        priv_key, pub_key = _analyst_keypair(out_dir)
 
     sig_path = out_dir / "manifest.sig"
     sign_manifest(manifest, priv_key, sig_path)
@@ -470,9 +469,7 @@ def _cmd_remote_collect(args: argparse.Namespace) -> int:
     manifest_path = out_dir / "manifest.json"
     write_manifest(manifest, manifest_path)
 
-    priv_key = out_dir / "keys" / "ed25519_priv.pem"
-    pub_key = out_dir / "keys" / "ed25519_pub.pem"
-    generate_ed25519_keypair(priv_key, pub_key)
+    priv_key, pub_key = _analyst_keypair(out_dir)
     sig_path = out_dir / "manifest.sig"
     signature = sign_manifest(manifest, priv_key, sig_path)
     (artifacts_dir / "manifest.json").write_bytes(manifest_path.read_bytes())
@@ -504,18 +501,24 @@ def _resolve_case_source(case_path: Path) -> Path:
     return case_path
 
 
+def _analyst_keypair(case_dir: Path) -> tuple[Path, Path]:
+    """Reuse one analyst key kept outside every case folder."""
+    priv, pub = KEY_DIR / "ed25519_priv.pem", KEY_DIR / "ed25519_pub.pem"
+    if not priv.is_file():
+        KEY_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+        generate_ed25519_keypair(priv, pub)
+    # Public copy for sharing; verify never trusts it.
+    (case_dir / "keys").mkdir(exist_ok=True)
+    (case_dir / "keys" / "ed25519_pub.pem").write_bytes(pub.read_bytes())
+    return priv, pub
+
+
 def _resolve_public_key(case_path: Path, explicit_key: str | None) -> Path | None:
+    """Trust only a key the analyst holds, never one shipped inside the case."""
     if explicit_key:
         return Path(explicit_key)
-    for candidate in (
-        case_path / "keys" / "ed25519_pub.pem",
-        case_path.parent / "keys" / "ed25519_pub.pem",
-        case_path / "analyst_ed25519.pub.pem",
-        case_path.parent / "analyst_ed25519.pub.pem",
-    ):
-        if candidate.is_file():
-            return candidate
-    return None
+    trusted = KEY_DIR / "ed25519_pub.pem"
+    return trusted if trusted.is_file() else None
 
 
 def _verification_state(hashes_valid: bool | None, signature_valid: bool | None, custody_valid: bool | None) -> str:
@@ -947,7 +950,7 @@ def build_parser() -> argparse.ArgumentParser:
     rc = rem_sub.add_parser("collect")
     rc.add_argument("target", help="SSH destination [user@]host")
     rc.add_argument("--output", required=True, help="Local workstation case output directory")
-    rc.add_argument("--profile", default="quick", choices=["quick", "standard", "full", "targeted"])
+    rc.add_argument("--profile", default="standard", choices=["quick", "standard", "full", "targeted"])
     rc.add_argument("--case-id", default="case-001")
     rc.add_argument("--examiner", default="Lead Responder")
     rc.add_argument("--authority", default="IR-2026-000")
