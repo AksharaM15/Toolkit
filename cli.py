@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import time
 from pathlib import PurePosixPath
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,7 @@ REPO_ROOT = Path(__file__).resolve().parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from analysis.derive import derive_host_records  # noqa: E402
 from analysis.diff import diff_snapshots  # noqa: E402
 from analysis.risk_and_chains import enrich_and_rank_report  # noqa: E402
 from collectors import (  # noqa: E402
@@ -335,6 +337,8 @@ def _cmd_local_collect(args: argparse.Namespace) -> int:
         s_path.parent.mkdir(parents=True, exist_ok=True)
         s_path.write_text(json.dumps(stealth, indent=2), encoding="utf-8")
 
+    derive_host_records(artifacts_dir, time.time())
+
     collector_info = c_manifest["collector"]
     collector_info["sha256"] = _sha256_file(COLLECTOR_BIN)
     manifest = build_manifest(
@@ -449,6 +453,7 @@ def _cmd_remote_collect(args: argparse.Namespace) -> int:
         "binary_sha256": None,
         "binary_hash_status": "NOT_ATTESTED_BY_REMOTE_HOST",
     }
+    derive_host_records(artifacts_dir, time.time())
     bundle_id = f"remote-{args.case_id}-{str(host_info.get('boot_id', 'unknown'))[:8]}"
     manifest = build_manifest(
         source_dir=artifacts_dir,
