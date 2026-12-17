@@ -268,8 +268,13 @@ def _cmd_local_collect(args: argparse.Namespace) -> int:
 
     prof = _load_profile(args.profile)
     out_dir = Path(args.output).resolve()
+    # Never merge a new acquisition into an old or partially collected case.
+    if out_dir.exists() and any(out_dir.iterdir()):
+        print(f"[!] Output directory must be empty: {out_dir}", file=sys.stderr)
+        return 2
+    out_dir.mkdir(parents=True, exist_ok=True)
     artifacts_dir = out_dir / "artifacts"
-    artifacts_dir.mkdir(parents=True, exist_ok=True)
+    artifacts_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     custody_path = out_dir / "custody.jsonl"
     raw_tar = out_dir / "volatile_raw.tar"
 
@@ -509,9 +514,31 @@ def _resolve_case_source(case_path: Path) -> Path:
 def _analyst_keypair(case_dir: Path) -> tuple[Path, Path]:
     """Reuse one analyst key kept outside every case folder."""
     priv, pub = KEY_DIR / "ed25519_priv.pem", KEY_DIR / "ed25519_pub.pem"
+    KEY_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     if not priv.is_file():
-        KEY_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
         generate_ed25519_keypair(priv, pub)
+    else:
+        # Recover a missing public key from the private key, and reject a mismatch.
+        from cryptography.hazmat.primitives import serialization
+        from evidence.signing import load_private_key, load_public_key
+
+        private_key = load_private_key(priv)
+        derived_public = private_key.public_key()
+        if pub.is_file():
+            existing_public = load_public_key(pub)
+            derived_bytes = derived_public.public_bytes(
+                serialization.Encoding.Raw, serialization.PublicFormat.Raw
+            )
+            existing_bytes = existing_public.public_bytes(
+                serialization.Encoding.Raw, serialization.PublicFormat.Raw
+            )
+            if derived_bytes != existing_bytes:
+                raise ValueError("Analyst public key does not match the private key")
+        else:
+            pub.write_bytes(derived_public.public_bytes(
+                serialization.Encoding.PEM,
+                serialization.PublicFormat.SubjectPublicKeyInfo,
+            ))
     # Public copy for sharing; verify never trusts it.
     (case_dir / "keys").mkdir(exist_ok=True)
     (case_dir / "keys" / "ed25519_pub.pem").write_bytes(pub.read_bytes())
