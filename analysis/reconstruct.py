@@ -6,6 +6,10 @@ import re
 from typing import Any
 
 MITRE_TECHNIQUES: dict[str, dict[str, str]] = {
+    "T1136.001": {"name": "Create Account: Local Account", "tactic": "Persistence"},
+    "T1110.001": {"name": "Brute Force: Password Guessing", "tactic": "Credential Access"},
+    "T1078": {"name": "Valid Accounts", "tactic": "Initial Access"},
+    "T1548.001": {"name": "Abuse Elevation Control: Setuid and Setgid", "tactic": "Privilege Escalation"},
     "T1014": {"name": "Rootkit", "tactic": "Defense Evasion"},
     "T1036": {"name": "Masquerading", "tactic": "Defense Evasion"},
     "T1053.003": {"name": "Scheduled Task/Job: Cron", "tactic": "Persistence"},
