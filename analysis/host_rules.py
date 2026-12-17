@@ -25,10 +25,21 @@ AUTOSTART = re.compile(
 )
 
 
+ATTACK = {
+    "HOST-BAD-COMMAND": ["attack.execution", "attack.t1059.004"],
+    "HOST-TEMP-EXEC": ["attack.persistence", "attack.t1053.003"],
+    "HOST-EXTRA-UID0": ["attack.persistence", "attack.t1136.001"],
+    "HOST-LOGIN-AFTER-FAILURES": ["attack.credential_access", "attack.t1110.001", "attack.t1078"],
+    "HOST-BRUTE-FORCE": ["attack.credential_access", "attack.t1110.001"],
+    "HOST-SUID-UNUSUAL": ["attack.privilege_escalation", "attack.t1548.001"],
+}
+
+
 def _finding(rule: str, severity: str, title: str, path: str, detail: str) -> dict[str, Any]:
     return {
         "id": rule,
         "type": "HOST_RULE",
+        "tags": ATTACK.get(rule, []),
         "severity": severity,
         "title": f"{title}: {detail[:120]}",
         "path": path,
