@@ -92,19 +92,20 @@ def _print_clean_help() -> None:
             ("toolkit remote collect HOST --output DIR", "Stream static collector over hardened SSH into bundle.tar"),
         ]),
         ("Verification & Triage (Offline)", [
-            ("toolkit verify CASE", "Verify SHA-256 manifest, Ed25519 signature & custody chain"),
+            ("toolkit verify CASE", "Verify SHA-256 manifest, Ed25519 sig & custody tamper check"),
             ("toolkit triage CASE", "60-second verdict, Risk Score & Top 5 ranked threats"),
-            ("toolkit tui CASE", "Launch colorized 4-screen interactive terminal UI"),
-            ("toolkit findings CASE", "Detailed Sigma, YARA, stealth & chain findings"),
+            ("toolkit reconstruct CASE", "Reconstruct kill-chain stages, causal graph & MITRE map"),
+            ("toolkit tui CASE", "Launch 4-screen TUI (w: Web Report, c: BSA Cert)"),
+            ("toolkit findings CASE", "List all context-aware Sigma, YARA & chain findings"),
             ("toolkit process-tree CASE", "Inspect flagged processes & full parent-child tree"),
-            ("toolkit timeline CASE", "Show chronological UTC timeline"),
+            ("toolkit timeline CASE", "Show chronological UTC timeline across all streams"),
         ]),
         ("Analysis, Reports & Exports", [
-            ("toolkit diff BASELINE CURRENT", "Compare clean baseline against current snapshot"),
+            ("toolkit diff BASELINE CURRENT", "Compare baseline vs current persistence, procs, sockets & stealth"),
             ("toolkit replay CASE", "Deterministic offline rule replay (JSON)"),
-            ("toolkit report CASE --format html --output r.html", "Generate CSP-hardened HTML/MD/JSON report (+ file:// link)"),
+            ("toolkit report CASE --format html --output r.html", "Save crisp white HTML/MD/JSON report (--open launches browser)"),
             ("toolkit export CASE --format stix|navigator|plaso", "Export findings to STIX 2.1, ATT&CK Navigator or Plaso"),
-            ("toolkit certificate CASE --format html --output c.html", "Generate BSA Section 63 draft certificate (+ file:// link)"),
+            ("toolkit certificate CASE --format html --output c.html", "Generate BSA Section 63 draft certificate (--open launches browser)"),
         ]),
         ("Pre-Incident Lab & Demo", [
             ("toolkit demo [--keep]", "Run safe zero-mutation live demo (kept at /tmp/toolkit-demo)"),
@@ -606,7 +607,7 @@ def _print_styled_lines(lines: list[str]) -> None:
             print(_c("1;33", safe))
         elif any(tok in up for tok in ("[OK]", "CONSISTENT", "CLEAN / LOW RISK")):
             print(_c("1;32", safe))
-        elif safe.startswith(("VERDICT:", "TOP 5", "CORRELATED", "ALL FINDINGS", "FULL PROCESS", "CRYPTOGRAPHIC")):
+        elif safe.startswith(("VERDICT:", "TOP 5", "CORRELATED", "RECONSTRUCTED", "MITRE", "ALL FINDINGS", "FULL PROCESS", "CRYPTOGRAPHIC")):
             print(_c("1;36", safe))
         else:
             print(safe)
@@ -621,6 +622,50 @@ def _cmd_triage(args: argparse.Namespace) -> int:
 def _cmd_findings(args: argparse.Namespace) -> int:
     report = _load_replay(args)
     _print_styled_lines(findings_view.render(report))
+    return 0
+
+
+def _cmd_reconstruct(args: argparse.Namespace) -> int:
+    report = _load_replay(args)
+    recon = report.get("reconstructed_attack") or {}
+    mitre = report.get("mitre_attack") or []
+    tamper = report.get("tamper_assessment") or {}
+    if getattr(args, "json", False):
+        print(json.dumps({
+            "case_id": report.get("case_id"),
+            "overall_verdict": report.get("overall_verdict"),
+            "overall_risk_score": report.get("overall_risk_score"),
+            "reconstructed_attack": recon,
+            "mitre_attack": mitre,
+            "tamper_assessment": tamper,
+        }, indent=2, sort_keys=True))
+        return 0
+
+    lines: list[str] = [
+        f"VERDICT: {report.get('overall_verdict')} (Risk Score: {report.get('overall_risk_score')}/100)",
+        f"Tamper Status: {tamper.get('status', 'CLEAN')}",
+        "-" * 72,
+        "RECONSTRUCTED ATTACK SEQUENCE",
+        "-" * 72,
+        f"Summary: {recon.get('summary', 'No attack sequence reconstructed.')}",
+    ]
+    for st in recon.get("stages") or []:
+        ts = f"[{st['timestamp_utc']}] " if st.get("timestamp_utc") else ""
+        lines.append(f"  Stage {st['stage_order']} ({st['tactic']}): {ts}{st['title']}")
+        lines.append(f"    Evidence : {st.get('evidence_summary')}")
+        if st.get("artifacts"):
+            lines.append(f"    Artifacts: {', '.join(st['artifacts'])}")
+        if st.get("mitre_techniques"):
+            lines.append(f"    ATT&CK   : {', '.join(st['mitre_techniques'])}")
+    if recon.get("causal_links"):
+        lines.extend(["", "CAUSAL ARTIFACT GRAPH", "-" * 72])
+        for lk in recon["causal_links"]:
+            lines.append(f"  {lk['from']} --[{lk['relation']}]--> {lk['to']}")
+    if mitre:
+        lines.extend(["", f"MITRE ATT&CK MAPPING ({len(mitre)} techniques)", "-" * 72])
+        for row in mitre:
+            lines.append(f"  [{row['max_severity']}] {row['technique_id']:<10} {row['tactic']:<20} {row['name']} ({', '.join(row['sources'])})")
+    _print_styled_lines(lines)
     return 0
 
 
@@ -639,24 +684,83 @@ def _cmd_timeline(args: argparse.Namespace) -> int:
     return 0
 
 
-def _load_snapshot_dir(case_dir: Path) -> dict[str, Any]:
-    src = _resolve_case_source(case_dir)
+def _load_snapshot_dir(case_path: Path) -> dict[str, Any]:
+    src = _resolve_case_source(case_path)
     snap: dict[str, Any] = {}
-    for key, rel in [
+    json_rels = [
         ("persistence", "persistence/persistence.json"),
         ("logs_and_files", "logs/logs_and_files.json"),
         ("packages", "packages/pkg_integrity.json"),
-    ]:
-        p = src / rel
-        if p.is_file():
-            snap[key] = json.loads(p.read_text(encoding="utf-8"))
+        ("stealth", "stealth/stealth.json"),
+    ]
+    jsonl_rels = [
+        ("processes", "volatile/processes.jsonl"),
+        ("sockets", "volatile/sockets.jsonl"),
+        ("crossview", "crossview/checks.jsonl"),
+    ]
+
+    if src.is_dir():
+        for key, rel in json_rels:
+            p = src / rel
+            if p.is_file():
+                snap[key] = json.loads(p.read_text(encoding="utf-8"))
+        for key, rel in jsonl_rels:
+            p = src / rel
+            if p.is_file():
+                snap[key] = [json.loads(ln) for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    elif src.is_file() and src.suffix.lower() in (".tar", ".gz", ".tgz"):
+        rel_lookup = {rel: (key, False) for key, rel in json_rels}
+        rel_lookup.update({rel: (key, True) for key, rel in jsonl_rels})
+        with tarfile.open(src, "r:*") as tf:
+            for member in tf.getmembers():
+                if not member.isfile():
+                    continue
+                name = member.name.lstrip("./")
+                if name in rel_lookup:
+                    key, is_jsonl = rel_lookup[name]
+                    raw_f = tf.extractfile(member)
+                    if raw_f is None:
+                        continue
+                    text = raw_f.read(32 * 1024 * 1024).decode("utf-8", errors="replace")
+                    if is_jsonl:
+                        snap[key] = [json.loads(ln) for ln in text.splitlines() if ln.strip()]
+                    else:
+                        snap[key] = json.loads(text)
     return snap
 
 
 def _cmd_diff(args: argparse.Namespace) -> int:
     base = _load_snapshot_dir(Path(args.baseline))
     curr = _load_snapshot_dir(Path(args.current))
-    print(json.dumps(diff_snapshots(base, curr), indent=2, sort_keys=True))
+    diff_res = diff_snapshots(base, curr)
+    if getattr(args, "format", "json") == "text":
+        sm = diff_res["summary"]
+        lines = [
+            "HISTORICAL BASELINE COMPARISON",
+            "-" * 72,
+            f"Persistence changes : {sm['persistence_changes']}",
+            f"Package changes     : {sm['package_changes']}",
+            f"Metadata changes    : {sm['metadata_changes']}",
+            f"Process changes     : {sm['process_changes']}",
+            f"Socket changes      : {sm['socket_changes']}",
+            f"Cross-view changes  : {sm['crossview_changes']}",
+            f"Stealth/DNS changes : {sm['stealth_changes']}",
+        ]
+        for ch in diff_res["persistence_changes"]:
+            lines.append(f"  [HIGH] Persistence {ch['change']}: {ch['path']}")
+        for ch in diff_res["process_changes"]:
+            if ch.get("suspicious") or ch["change"] == "NEW_PROCESS":
+                tag = "[HIGH]" if ch.get("suspicious") else "[INFO]"
+                lines.append(f"  {tag} Process {ch['change']}: {ch['signature']} (pid={ch.get('pid')})")
+        for ch in diff_res["socket_changes"][:20]:
+            lines.append(f"  [MEDIUM] Socket {ch['change']}: {ch['protocol']} {ch['local']} -> {ch['remote']} ({ch['state']})")
+        for ch in diff_res["stealth_changes"]:
+            lines.append(f"  [HIGH] Stealth/DNS {ch['change']}: {ch['path']}")
+        for ch in diff_res["crossview_changes"]:
+            lines.append(f"  [CRITICAL] Cross-view {ch['domain']}: {ch['baseline_status']} -> {ch['current_status']}")
+        _print_styled_lines(lines)
+    else:
+        print(json.dumps(diff_res, indent=2, sort_keys=True))
     return 0
 
 
@@ -879,9 +983,17 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--allowlist")
         sp.set_defaults(func=fn)
 
+    rc_sp = sub.add_parser("reconstruct")
+    rc_sp.add_argument("case")
+    rc_sp.add_argument("--public-key")
+    rc_sp.add_argument("--allowlist")
+    rc_sp.add_argument("--json", action="store_true")
+    rc_sp.set_defaults(func=_cmd_reconstruct)
+
     df = sub.add_parser("diff")
     df.add_argument("baseline")
     df.add_argument("current")
+    df.add_argument("--format", default="json", choices=["json", "text"])
     df.set_defaults(func=_cmd_diff)
 
     rp = sub.add_parser("replay")

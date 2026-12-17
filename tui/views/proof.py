@@ -7,7 +7,19 @@ from typing import Any
 
 def render(report: dict[str, Any]) -> list[str]:
     integrity = report.get("integrity", {})
-    lines: list[str] = ["CRYPTOGRAPHIC INTEGRITY & CUSTODY PROOF", "-" * 72]
+    lines: list[str] = ["CRYPTOGRAPHIC INTEGRITY, TAMPER PROTECTION & DETECTION", "-" * 72]
+
+    tamper = report.get("tamper_assessment") or {}
+    if tamper:
+        t_st = tamper.get("status", "CLEAN")
+        t_badge = "[!]" if t_st == "TAMPER_DETECTED" else "[OK]"
+        lines.append(f"  {t_badge} Overall Tamper Status: {t_st}")
+        lines.append(f"      Protections: {', '.join(tamper.get('active_protections', []))}")
+        for reason in tamper.get("bundle_tamper_reasons", []):
+            lines.append(f"      [!] Bundle Tamper: {reason}")
+        for sig in tamper.get("host_anti_forensics_signals", [])[:5]:
+            lines.append(f"      [!] Host Anti-Forensics: {sig}")
+        lines.append("")
 
     for label in ("manifest", "custody"):
         result = integrity.get(label, {})

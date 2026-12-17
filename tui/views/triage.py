@@ -39,6 +39,23 @@ def render(report: dict[str, Any]) -> list[str]:
             lines.append(f"  [!] {ch.get('id')}: {ch.get('title')} (sev={ch.get('severity')}, conf={ch.get('confidence')})")
             lines.append(f"      Target: {ch.get('path')}")
 
+    recon = report.get("reconstructed_attack") or {}
+    if recon.get("stages"):
+        lines.extend(["", f"RECONSTRUCTED ATTACK SEQUENCE ({recon.get('stage_count', 0)} stages)", "-" * 72])
+        for st in recon["stages"]:
+            ts = f"[{st['timestamp_utc']}] " if st.get("timestamp_utc") else ""
+            lines.append(f"  Stage {st['stage_order']} ({st['tactic']}): {ts}{st['title']}")
+            lines.append(f"      Evidence: {st.get('evidence_summary')}")
+        if recon.get("causal_links"):
+            for lk in recon["causal_links"][:4]:
+                lines.append(f"      Causal: {lk['from']} --[{lk['relation']}]--> {lk['to']}")
+
+    mitre = report.get("mitre_attack") or []
+    if mitre:
+        lines.extend(["", f"MITRE ATT&CK MAPPING ({len(mitre)} techniques)", "-" * 72])
+        for row in mitre[:8]:
+            lines.append(f"  [{row['max_severity']}] {row['technique_id']:<10} {row['tactic']:<20} {row['name']} ({', '.join(row['sources'])})")
+
     top_5 = report.get("top_5") or report.get("ranked_findings") or report.get("findings") or []
     lines.extend(["", "TOP 5 THINGS TO LOOK AT", "-" * 72])
     if not top_5:

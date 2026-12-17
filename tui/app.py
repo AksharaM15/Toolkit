@@ -56,13 +56,13 @@ def _init_colors() -> dict[str, int]:
 
 def _line_attr(line: str, colors: dict[str, int]) -> int:
     up = line.upper()
-    if any(tok in up for tok in ("[CRITICAL", "[HIGH", "[!]", "OBSERVATION_TAMPERED", "ERROR:", "CRITICAL RISK", "HIGH RISK")):
+    if any(tok in up for tok in ("[CRITICAL", "[HIGH", "[!]", "OBSERVATION_TAMPERED", "TAMPER_DETECTED", "ERROR:", "CRITICAL RISK", "HIGH RISK")):
         return colors["crit"]
     if any(tok in up for tok in ("[MEDIUM", "PARTIAL", "UNAVAILABLE", "DOCUMENTED_IMPACT", "MEDIUM RISK", "[--]")):
         return colors["warn"]
     if any(tok in up for tok in ("[OK]", "VALID", "CONSISTENT", "MINIMIZED_IMPACT", "CLEAN / LOW RISK")):
         return colors["ok"]
-    if line.startswith(("TOP 5", "CORRELATED", "ALL FINDINGS", "FULL PROCESS", "CRYPTOGRAPHIC", "HOST ACQUISITION", "CROSS-VIEW", "FORENSIC IMPACT")):
+    if line.startswith(("TOP 5", "CORRELATED", "RECONSTRUCTED", "MITRE", "ALL FINDINGS", "FULL PROCESS", "CRYPTOGRAPHIC", "HOST ACQUISITION", "CROSS-VIEW", "FORENSIC IMPACT")):
         return colors["dim"] | curses.A_BOLD
     return colors["normal"]
 

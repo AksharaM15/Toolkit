@@ -114,18 +114,19 @@ def render_bsa_s63_html(
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
   <title>BSA Section 63 Draft Certificate — {e(report.get('case_id', 'unknown'))}</title>
   <style>
-    body{{font-family:Georgia,'Times New Roman',serif;background:#f8fafc;color:#0f172a;margin:0;padding:32px}}
-    .sheet{{max-width:860px;margin:0 auto;background:#fff;border:2px solid #1e293b;padding:36px 42px;box-shadow:0 8px 30px rgba(15,23,42,.08)}}
-    h1{{font-size:1.3rem;text-align:center;text-transform:uppercase;letter-spacing:.04em;margin:0 0 8px}}
-    .sub{{text-align:center;color:#475569;font-size:.9rem;margin-bottom:20px}}
-    .notice{{background:#fef3c7;border-left:4px solid #d97706;padding:12px 14px;font-family:system-ui,sans-serif;font-size:.88rem;margin-bottom:22px}}
-    h2{{font-size:1.05rem;border-bottom:1px solid #cbd5e1;padding-bottom:4px;margin-top:22px;font-family:system-ui,sans-serif}}
-    table{{width:100%;border-collapse:collapse;font-family:system-ui,sans-serif;font-size:.9rem;margin-top:8px}}
+    body{{font-family:Georgia,'Times New Roman',serif;background:#ffffff;color:#0f172a;margin:0;padding:28px}}
+    .sheet{{max-width:860px;margin:0 auto;background:#ffffff;border:1.5px solid #0f172a;padding:34px 40px}}
+    h1{{font-size:1.28rem;text-align:center;text-transform:uppercase;letter-spacing:.04em;margin:0 0 6px}}
+    .sub{{text-align:center;color:#475569;font-size:.9rem;margin-bottom:18px}}
+    .notice{{background:#fffbeb;border:1px solid #fde68a;border-left:4px solid #b45309;padding:11px 14px;font-family:system-ui,sans-serif;font-size:.86rem;margin-bottom:20px;color:#78350f}}
+    h2{{font-size:1rem;border-bottom:1px solid #cbd5e1;padding-bottom:4px;margin-top:20px;font-family:system-ui,sans-serif;text-transform:uppercase;letter-spacing:.03em}}
+    table{{width:100%;border-collapse:collapse;font-family:system-ui,sans-serif;font-size:.88rem;margin-top:8px}}
     td{{padding:7px 10px;border-bottom:1px solid #e2e8f0;vertical-align:top}}
     td:first-child{{width:38%;font-weight:600;color:#334155}}
-    code{{font-family:ui-monospace,SFMono-Regular,monospace;background:#f1f5f9;padding:2px 6px;border-radius:4px;word-break:break-all;font-size:.84rem}}
+    code{{font-family:ui-monospace,SFMono-Regular,monospace;background:#f1f5f9;padding:2px 6px;border-radius:3px;word-break:break-all;font-size:.83rem}}
     .sig-box{{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-top:28px;font-family:system-ui,sans-serif;font-size:.88rem}}
-    .sig-line{{border-top:1px solid #334155;padding-top:8px;margin-top:42px}}
+    .sig-line{{border-top:1px solid #0f172a;padding-top:8px;margin-top:42px}}
+    @media print{{body{{padding:0}}.sheet{{border-width:1px}}}}
   </style>
 </head>
 <body>

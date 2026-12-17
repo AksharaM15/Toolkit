@@ -15,9 +15,16 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 
 if ! python3 -c "import cryptography, jcs" >/dev/null 2>&1; then
-  echo "[*] Installing Python dependencies..."
-  python3 -m pip install --user -e "$SCRIPT_DIR" || \
-    python3 -m pip install --user --break-system-packages -e "$SCRIPT_DIR"
+  if python3 -m pip --version >/dev/null 2>&1; then
+    echo "[*] Installing Python dependencies..."
+    python3 -m pip install --user -e "$SCRIPT_DIR" || \
+      python3 -m pip install --user --break-system-packages -e "$SCRIPT_DIR"
+  elif python3 -c "import cryptography" >/dev/null 2>&1; then
+    echo "[*] Using system cryptography (pip unavailable; using built-in canonical JSON fallback)."
+  else
+    echo "[!] Missing 'cryptography' and 'pip'. Install python3-pip / python-cryptography first." >&2
+    exit 1
+  fi
 fi
 
 if command -v gcc >/dev/null 2>&1; then
