@@ -18,8 +18,10 @@ from analysis.risk_and_chains import (  # noqa: E402
     enrich_and_rank_report,
 )
 from analysis.correlate import correlate_findings  # noqa: E402
+from analysis.diff import diff_snapshots  # noqa: E402
 from collectors.stealth import collect_stealth_indicators  # noqa: E402
 from exports.bsa_s63 import render_bsa_s63_html  # noqa: E402
+from exports.navigator_export import build_navigator_layer  # noqa: E402
 from reporting.report import render_html  # noqa: E402
 
 
@@ -139,10 +141,55 @@ class TestRiskChainsAndStealth(unittest.TestCase):
             html_doc = render_html(enriched)
             self.assertIn("default-src 'none'", html_doc)
             self.assertIn("CHAIN-PROC-SOCK-PERSIST", html_doc)
+            self.assertIn("Automatic Attack Reconstruction", html_doc)
+            self.assertIn("MITRE ATT&amp;CK", html_doc)
+
+            # Verify automatic reconstruction, MITRE matrix & dual tamper assessment
+            recon = enriched["reconstructed_attack"]
+            self.assertGreaterEqual(recon["stage_count"], 2)
+            self.assertTrue(len(recon["causal_links"]) >= 1)
+            mitre_ids = {m["technique_id"] for m in enriched["mitre_attack"]}
+            self.assertTrue({"T1014", "T1053.003", "T1571", "T1620"} & mitre_ids)
+            nav = build_navigator_layer(enriched)
+            self.assertGreaterEqual(len(nav["techniques"]), 2)
+            self.assertTrue(enriched["tamper_assessment"]["host_anti_forensics_detected"])
 
             cert_html = render_bsa_s63_html(enriched, manifest={"case_id": "chain-test", "bundle_id": "bnd_1"})
             self.assertIn("Section 63", cert_html)
             self.assertIn("default-src 'none'", cert_html)
+
+    def test_historical_baseline_diff_detects_volatile_socket_crossview_and_stealth_drift(self) -> None:
+        baseline = {
+            "persistence": {"items": []},
+            "packages": {"dpkg_packages": [{"package": "bash", "version": "5.2", "status": "install ok installed"}]},
+            "logs_and_files": {"file_metadata_checks": []},
+            "processes": [{"pid": 1, "comm": "systemd", "exe_path": "/sbin/init", "flags": {}}],
+            "sockets": [{"protocol": "tcp", "local_addr": "127.0.0.1", "local_port": 22, "remote_addr": "0.0.0.0", "remote_port": 0, "state": "LISTEN"}],
+            "crossview": [{"domain": "processes", "status": "CONSISTENT"}],
+            "stealth": {"snapshots": [{"path": "/etc/hosts", "sha256": "aaa"}]},
+        }
+        current = {
+            "persistence": {"items": [{"path": "/etc/cron.d/backdoor", "sha256": "bad"}]},
+            "packages": {"dpkg_packages": [{"package": "bash", "version": "5.2", "status": "install ok installed"}]},
+            "logs_and_files": {"file_metadata_checks": []},
+            "processes": [
+                {"pid": 1, "comm": "systemd", "exe_path": "/sbin/init", "flags": {}},
+                {"pid": 444, "comm": "implant", "exe_path": "/tmp/implant (deleted)", "flags": {"exe_deleted": True}},
+            ],
+            "sockets": [
+                {"protocol": "tcp", "local_addr": "127.0.0.1", "local_port": 22, "remote_addr": "0.0.0.0", "remote_port": 0, "state": "LISTEN"},
+                {"protocol": "tcp", "local_addr": "10.0.0.5", "local_port": 55123, "remote_addr": "198.51.100.7", "remote_port": 4444, "state": "ESTABLISHED"},
+            ],
+            "crossview": [{"domain": "processes", "status": "OBSERVATION_TAMPERED"}],
+            "stealth": {"snapshots": [{"path": "/etc/hosts", "sha256": "bbb"}]},
+        }
+        delta = diff_snapshots(baseline, current)
+        self.assertEqual(delta["summary"]["persistence_changes"], 1)
+        self.assertEqual(delta["summary"]["process_changes"], 1)
+        self.assertEqual(delta["summary"]["socket_changes"], 1)
+        self.assertEqual(delta["summary"]["crossview_changes"], 1)
+        self.assertEqual(delta["summary"]["stealth_changes"], 1)
+        self.assertTrue(delta["process_changes"][0]["suspicious"])
 
 
 if __name__ == "__main__":

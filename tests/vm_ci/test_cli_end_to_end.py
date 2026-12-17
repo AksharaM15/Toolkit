@@ -141,6 +141,34 @@ class TestUnifiedCliEndToEnd(unittest.TestCase):
             diff_obj = json.loads(diff_res.stdout)
             self.assertEqual(diff_obj["summary"]["persistence_changes"], 0)
 
+            # Dynamic tamper-detection & reconstruction checks
+            rec = subprocess.run(
+                [*CLI, "reconstruct", str(case_dir), "--json"],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            rec_obj = json.loads(rec.stdout)
+            self.assertIn("reconstructed_attack", rec_obj)
+            self.assertIn("tamper_assessment", rec_obj)
+            self.assertFalse(rec_obj["tamper_assessment"]["bundle_tamper_detected"])
+
+            # Mutate manifest signature & confirm verify catches tampering (exit != 0)
+            import shutil
+
+            tampered_case = td / "case-tampered"
+            shutil.copytree(case_dir, tampered_case)
+            sig_bytes = bytearray((tampered_case / "manifest.sig").read_bytes())
+            sig_bytes[0] ^= 0xFF
+            (tampered_case / "manifest.sig").write_bytes(bytes(sig_bytes))
+            tampered_ver = subprocess.run(
+                [*CLI, "verify", str(tampered_case)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(tampered_ver.returncode, 0)
+            self.assertIn("FAIL", tampered_ver.stdout)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

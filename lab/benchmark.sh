@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Head-to-head collector performance, zero-write audit, and synthetic scoring benchmark.
+# Dynamic kernel probe, performance/ptrace proof, live tamper/diff verification, and regression benchmark.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -13,18 +13,26 @@ for arg in "$@"; do
       echo "Usage: toolkit benchmark [--json]"
       exit 0
       ;;
-    *) echo "Unknown arg: $arg" >&2; exit 2 ;;
+    *) echo "Unknown arg: $1" >&2; exit 2 ;;
   esac
 done
 
 TMP_OUT="$(mktemp -d)"
-trap 'rm -rf "$TMP_OUT"' EXIT
+DEL_BIN="/tmp/tk_bench_del_$$"
+DEL_PID=""
+cleanup() {
+  if [[ -n "$DEL_PID" ]]; then kill "$DEL_PID" 2>/dev/null || true; wait "$DEL_PID" 2>/dev/null || true; fi
+  rm -f "$DEL_BIN"
+  rm -rf "$TMP_OUT"
+}
+trap cleanup EXIT
 
 make -C "$REPO_ROOT/collector-c" all static bench-static test-helpers >/dev/null
 
 COLLECTOR="$REPO_ROOT/collector-c/bin/toolkit-collect-static"
 BENCH="$REPO_ROOT/collector-c/bench/bench_syscalls_static"
 PTRACE="$REPO_ROOT/collector-c/bin/ptrace_write_audit"
+DEL_PROBE="$REPO_ROOT/collector-c/bin/deleted_probe"
 
 "$BENCH" --json > "$TMP_OUT/syscall_bench.json"
 
@@ -44,21 +52,102 @@ for profile in quick standard; do
 done
 
 "$PTRACE" "$COLLECTOR" --profile quick --stdout > "$TMP_OUT/ptrace.json" 2>/dev/null
+
+# Dynamic live baseline vs compromised diff + tamper-detection proof
+python3 "$REPO_ROOT/cli.py" local collect --profile quick --seccomp-only --allow-same-dev --output "$TMP_OUT/base_case" >/dev/null
+
+cp "$DEL_PROBE" "$DEL_BIN"
+HISTFILE=/dev/null HISTSIZE=0 "$DEL_BIN" > "$TMP_OUT/ready" &
+DEL_PID=$!
+for _ in $(seq 1 40); do
+  if grep -q "READY" "$TMP_OUT/ready" 2>/dev/null; then break; fi
+  sleep 0.05
+done
+rm -f "$DEL_BIN" "$TMP_OUT/ready"
+python3 "$REPO_ROOT/cli.py" local collect --profile quick --seccomp-only --allow-same-dev --output "$TMP_OUT/comp_case" >/dev/null
+kill "$DEL_PID" 2>/dev/null || true; wait "$DEL_PID" 2>/dev/null || true
+DEL_PID=""
+
 python3 "$REPO_ROOT/lab/score_ground_truth.py" --blind > "$TMP_OUT/blind.json"
 
-python3 - "$TMP_OUT" "$JSON_MODE" "$QUICK_MS" "$QUICK_BYTES" "$STD_MS" "$STD_BYTES" <<'PY'
+python3 - "$REPO_ROOT" "$TMP_OUT" "$JSON_MODE" "$QUICK_MS" "$QUICK_BYTES" "$STD_MS" "$STD_BYTES" <<'PY'
 import json
+import shutil
+import subprocess
 import sys
+import tarfile
 from pathlib import Path
 
-tmp = Path(sys.argv[1])
-json_mode = sys.argv[2] == "1"
-q_ms, q_bytes = int(sys.argv[3]), int(sys.argv[4])
-s_ms, s_bytes = int(sys.argv[5]), int(sys.argv[6])
+repo = Path(sys.argv[1])
+tmp = Path(sys.argv[2])
+json_mode = sys.argv[3] == "1"
+q_ms, q_bytes = int(sys.argv[4]), int(sys.argv[5])
+s_ms, s_bytes = int(sys.argv[6]), int(sys.argv[7])
+
+sys.path.insert(0, str(repo))
+from cli import _load_snapshot_dir  # noqa: E402
+from analysis.diff import diff_snapshots  # noqa: E402
+from analysis.risk_and_chains import enrich_and_rank_report  # noqa: E402
+from detection.replay import replay_case  # noqa: E402
 
 sysc = json.loads((tmp / "syscall_bench.json").read_text())
 ptrace = json.loads((tmp / "ptrace.json").read_text())
 blind = json.loads((tmp / "blind.json").read_text())
+
+# Live baseline diff check
+base_snap = _load_snapshot_dir(tmp / "base_case")
+comp_snap = _load_snapshot_dir(tmp / "comp_case")
+diff_res = diff_snapshots(base_snap, comp_snap)
+susp_new_procs = [p for p in diff_res["process_changes"] if p.get("suspicious") and p.get("change") == "NEW_PROCESS"]
+
+# Live attack reconstruction + MITRE ATT&CK check on captured live bundle
+raw_rep = replay_case(tmp / "comp_case" / "artifacts", public_key_path=tmp / "comp_case" / "keys" / "ed25519_pub.pem")
+comp_rep = enrich_and_rank_report(raw_rep, tmp / "comp_case" / "artifacts")
+
+# Live bundle tamper-detection checks (untouched PASS + 3 altered copies FAIL)
+untouched_rc = subprocess.run([sys.executable, str(repo / "cli.py"), "verify", str(tmp / "comp_case")], capture_output=True).returncode
+
+tamper_tar_dir = tmp / "tamper_tar"
+shutil.copytree(tmp / "comp_case", tamper_tar_dir)
+b_tar = tamper_tar_dir / "bundle.tar"
+flip_offset = 512
+with tarfile.open(b_tar, "r:*") as tf:
+    first_reg = next((m for m in tf.getmembers() if m.isfile() and m.size > 0), None)
+    if first_reg is not None:
+        flip_offset = first_reg.offset_data
+raw_b = bytearray(b_tar.read_bytes())
+raw_b[flip_offset] ^= 0x55
+b_tar.write_bytes(bytes(raw_b))
+tar_tamper_rc = subprocess.run([sys.executable, str(repo / "cli.py"), "verify", str(tamper_tar_dir)], capture_output=True).returncode
+
+tamper_cust_dir = tmp / "tamper_cust"
+shutil.copytree(tmp / "comp_case", tamper_cust_dir)
+cust_f = tamper_cust_dir / "custody.jsonl"
+cust_lines = cust_f.read_text().splitlines()
+row0 = json.loads(cust_lines[0])
+row0["actor"] = "attacker"
+cust_lines[0] = json.dumps(row0, separators=(",", ":"))
+cust_f.write_text("\n".join(cust_lines) + "\n")
+cust_tamper_rc = subprocess.run([sys.executable, str(repo / "cli.py"), "verify", str(tamper_cust_dir)], capture_output=True).returncode
+
+tamper_sig_dir = tmp / "tamper_sig"
+shutil.copytree(tmp / "comp_case", tamper_sig_dir)
+sig_f = tamper_sig_dir / "manifest.sig"
+sb_bytes = bytearray(sig_f.read_bytes())
+sb_bytes[0] ^= 0xFF
+sig_f.write_bytes(bytes(sb_bytes))
+sig_tamper_rc = subprocess.run([sys.executable, str(repo / "cli.py"), "verify", str(tamper_sig_dir)], capture_output=True).returncode
+
+dynamic_checks = {
+    "live_diff_detected_new_suspects": len(susp_new_procs),
+    "live_attack_stages": comp_rep["reconstructed_attack"]["stage_count"],
+    "live_mitre_techniques": len(comp_rep["mitre_attack"]),
+    "live_timeline_events": len(comp_rep["timeline"]),
+    "untouched_verify_pass": untouched_rc == 0,
+    "tar_mutation_detected": tar_tamper_rc != 0,
+    "custody_mutation_detected": cust_tamper_rc != 0,
+    "signature_mutation_detected": sig_tamper_rc != 0,
+}
 
 if json_mode:
     print(json.dumps({
@@ -68,6 +157,7 @@ if json_mode:
             "standard": {"elapsed_ms": s_ms, "tar_bytes": s_bytes},
         },
         "ptrace_audit": ptrace,
+        "dynamic_checks": dynamic_checks,
         "blind_scoring": blind,
     }, indent=2))
     raise SystemExit(0)
@@ -81,7 +171,7 @@ bs = blind["summary"]
 
 print("")
 print("========================================================================")
-print("  toolkit — Kernel Probe, Performance & Accuracy Benchmark")
+print("  toolkit — Kernel Probe, Dynamic Verification & Accuracy Benchmark")
 print("========================================================================")
 print(f"Host: {host['sysname']} {host['release']} ({host['machine']}) | euid={pn['euid']} | hidepid={pn['hidepid_mode']}")
 print("")
@@ -98,7 +188,13 @@ print(f"  quick profile      : {q_ms:>4} ms  |  {q_bytes / 1024:>6.1f} KB determ
 print(f"  standard profile   : {s_ms:>4} ms  |  {s_bytes / 1024:>6.1f} KB deterministic .tar")
 print(f"  ptrace zero-write  : {ptrace['total_syscalls']:,} syscalls traced | open_write={ptrace['open_write_count']} | write_non_stdio={ptrace['write_non_stdio_count']} | fs_mutate={ptrace['fs_mutate_count']}")
 print("")
-print("3. Blind Synthetic Ground-Truth Detection Score (Clean + L1-L3)")
+print("3. Dynamic Live Differential, Reconstruction & Tamper Detection Checks")
+print("------------------------------------------------------------------------")
+print(f"  Live baseline diff : {'PASS' if dynamic_checks['live_diff_detected_new_suspects'] >= 1 else 'FAIL'} ({dynamic_checks['live_diff_detected_new_suspects']} new suspicious process detected)")
+print(f"  Live reconstruction: {dynamic_checks['live_attack_stages']} stages | {dynamic_checks['live_mitre_techniques']} MITRE ATT&CK techniques | {dynamic_checks['live_timeline_events']} timeline events")
+print(f"  Tamper detection   : untouched={'PASS' if dynamic_checks['untouched_verify_pass'] else 'FAIL'} | tar_flip={'CAUGHT' if dynamic_checks['tar_mutation_detected'] else 'MISS'} | custody_edit={'CAUGHT' if dynamic_checks['custody_mutation_detected'] else 'MISS'} | sig_flip={'CAUGHT' if dynamic_checks['signature_mutation_detected'] else 'MISS'}")
+print("")
+print("4. Fixture Regression Score (Clean + L1-L3 Ground Truth)")
 print("------------------------------------------------------------------------")
 print(f"  Cases scored : {bs['scored_cases']}  (TP={bs['tp']}, TN={bs['tn']}, FP={bs['fp']}, FN={bs['fn']})")
 print(f"  Precision    : {bs['precision']:.2f}  |  Recall: {bs['recall']:.2f}")

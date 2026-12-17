@@ -164,6 +164,8 @@ if [[ "$KEEP_CASE" -eq 1 ]]; then
   echo ""
   echo "  Try next:"
   echo "    toolkit verify $DEMO_DIR"
+  echo "    toolkit reconstruct $DEMO_DIR"
+  echo "    toolkit timeline $DEMO_DIR"
   echo "    toolkit tui $DEMO_DIR"
   echo "------------------------------------------------------------------------"
 fi
