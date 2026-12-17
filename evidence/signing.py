@@ -3,6 +3,7 @@ import json
 import os
 import stat
 import tarfile
+from pathlib import PurePosixPath
 from pathlib import Path
 from typing import Any
 
@@ -124,16 +125,42 @@ def verify_tar_against_manifest(
     if signature_bytes is not None and pub_key_path is not None:
         result["signature_valid"] = verify_manifest_signature(manifest, signature_bytes, pub_key_path)
 
-    expected_map: dict[str, str] = {
-        item["path"]: item["sha256"] for item in manifest.get("artifacts", [])
-    }
+    def canonical_archive_path(raw_path: str) -> str:
+        """Accept only unambiguous relative POSIX paths used by the manifest."""
+        if not isinstance(raw_path, str) or not raw_path or "\\" in raw_path:
+            raise ValueError(f"Invalid archive path: {raw_path!r}")
+        # Permit the conventional ./ prefix, but do not strip arbitrary dots/slashes.
+        while raw_path.startswith("./"):
+            raw_path = raw_path[2:]
+        path = PurePosixPath(raw_path)
+        if path.is_absolute() or any(part in ("", ".", "..") for part in path.parts):
+            raise ValueError(f"Unsafe archive path: {raw_path!r}")
+        return path.as_posix()
+
+    expected_map: dict[str, str] = {}
+    for item in manifest.get("artifacts", []):
+        canonical = canonical_archive_path(item["path"])
+        if canonical in expected_map:
+            raise ValueError(f"Duplicate manifest artifact path: {canonical}")
+        expected_map[canonical] = item["sha256"]
     seen_paths: set[str] = set()
+    duplicate_paths: list[str] = []
+    invalid_paths: list[str] = []
 
     with tarfile.open(tar_path, "r:*") as tf:
         for member in tf.getmembers():
             if not member.isfile():
                 continue
-            name = member.name.lstrip("./")
+            try:
+                name = canonical_archive_path(member.name)
+            except ValueError:
+                invalid_paths.append(member.name)
+                result["all_hashes_match"] = False
+                continue
+            if name in seen_paths:
+                duplicate_paths.append(name)
+                result["all_hashes_match"] = False
+                continue
             seen_paths.add(name)
 
             extracted = tf.extractfile(member)
@@ -157,6 +184,9 @@ def verify_tar_against_manifest(
                     {"path": name, "expected": expected_sha256, "actual": actual_sha256}
                 )
                 result["all_hashes_match"] = False
+
+    result["duplicate_paths"] = duplicate_paths
+    result["invalid_paths"] = invalid_paths
 
     for expected_path in expected_map:
         if expected_path not in seen_paths:
