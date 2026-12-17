@@ -238,6 +238,10 @@ int main(int argc, char **argv) {
     free(procs);
     free(proc_socks);
 
+    if (cfg.profile != PROFILE_QUICK && tk_collect_files(&bundle, sb.impact_level) != 0) {
+        fprintf(stderr, "[!] File collection incomplete (raise --max-bytes)\n");
+    }
+
     fprintf(stderr, "[4/5] Finalizing Forensic Impact Ledger (%zu artifacts)...\n", bundle.count + 1);
     if (tk_bundle_add_buf(&bundle, "ledger/impact_ledger.jsonl", "ledger", &ledger,
                           "CONSISTENT", sb.impact_level) != 0) {
