@@ -26,7 +26,7 @@ Standard response scripts run target binaries (`ps`, `ss`, `ls`, `find`) and wri
 
 ### Core Capabilities
 
-1. **Remote & Local Parity via Static C Collection + Offline Derivation (`collect_files.c` -> `analysis/derive.py`):** On `standard`, `full`, and `targeted` profiles, `toolkit-collect-static` reads raw persistence paths (`/etc/passwd`, `/etc/sudoers*`, `cron*`, `systemd`, `authorized_keys`, shell profiles/histories, `/etc/ld.so.preload`, `sshd_config`, `/etc/hosts`, `/etc/resolv.conf`, `/var/lib/dpkg/status`, `/var/www`, `auth.log*`/`secure`) using `O_NOATIME`/`O_NOFOLLOW`, caps large logs at the newest 4 MB, indexes up to 100k `statx` entries into `host/file_index.jsonl`, and derives structured persistence, log, stealth, and package records offline on the analyst workstation.
+1. **Remote & Local Parity via Static C Collection + Offline Derivation (`collect_files.c` -> `analysis/derive.py`):** On `standard`, `full`, and `targeted` profiles, `toolkit-collect-static` reads raw persistence paths (`/etc/passwd`, `/etc/sudoers*`, `cron*`, `systemd`, `authorized_keys`, shell profiles/histories, `/etc/ld.so.preload`, `sshd_config`, `/etc/hosts`, `/etc/resolv.conf`, `/var/lib/dpkg/status`, `/var/www`, `auth.log*`/`secure`) using `O_NOATIME`/`O_NOFOLLOW`, keeps the newest 4 MB of large logs, enforces UTF-8/path safety (`tk_utf8_seq_len`), caps each watched root at 8,000 indexed entries (`INDEX_PER_ROOT` so one flooded directory cannot starve others), and derives structured persistence, log, stealth, and package records offline on the analyst workstation.
 2. **Automatic Attack Reconstruction Engine (`toolkit reconstruct`):** Correlates observed evidence dynamically into chronological kill-chain stages (`Initial Access` -> `Execution` -> `Persistence` -> `Defense Evasion` -> `Command & Control / Impact`) and causal artifact links (parent spawn, recovered ELF binary, evasion env, remote socket).
 3. **Context-Aware IOC Detection (`toolkit triage` / `findings`):** Checks process lineage (web/SSH/cron services spawning `/tmp` or deleted binaries), prioritizes high-signal runtime indicators ahead of benign JIT mappings, mutes `COLLECTOR_ACTIVITY` self-noise and known-good entries in [profiles/allowlist.yaml](profiles/allowlist.yaml) (including wildcard path matching), and ranks findings `0–100` using **Severity + Corroboration Confidence + Evidence Quality**.
 4. **Tamper Protection & Active Tamper Detection (`toolkit verify` / `proof`):**
@@ -61,7 +61,7 @@ Standard response scripts run target binaries (`ps`, `ss`, `ls`, `find`) and wri
 | `M3-SIGMA-SSH-FORCED-001` | SSH Keys | `authorized_keys` line configured with `command=` forced execution | `HIGH` | `T1098.004` |
 | `M3-SIGMA-TIMESTOMP-001` | Logs / Files | Empty text auth logs (`auth.log`/`syslog`/`messages`) or `statx` `MTIME_*` anomaly | `LOW` | `T1070.002`, `T1070.006` |
 | `TK_YARA_REVERSE_SHELL_OR_PRELOAD` | YARA Text | Matches `/dev/tcp/`, `bash -i`, `nc -e `, or `ld.so.preload` in artifacts | `HIGH` | `T1059.004`, `T1574.006` |
-| `M3_YARA_SUSPICIOUS_DOWNLOAD` | YARA Text | Requires `"curl "` AND `"\| sh"` together in artifact content (`all of them`) | `HIGH` | `T1105`, `T1059.004` |
+| `M3_YARA_SUSPICIOUS_DOWNLOAD` | YARA Text | Requires `"curl "` AND `"\| sh"` on the same line (`scope = "line"`) | `HIGH` | `T1105`, `T1059.004` |
 
 ### Offline Host Rules (`analysis/host_rules.py`)
 
@@ -75,7 +75,7 @@ Evaluated directly against raw `host/*` files and `host/file_index.jsonl` gather
 | `HOST-LOGIN-AFTER-FAILURES` | Successful SSH authentication after prior failed attempts from the same IP in `auth.log` / `secure` | `HIGH` | `T1110.001`, `T1078` |
 | `HOST-SUID-UNUSUAL` | Regular SUID (`04000`) binary in `/tmp/`, `/var/tmp/`, `/dev/shm/`, `/home/`, `/usr/local/`, `/var/www/` (`HIGH`), or non-`chrome-sandbox` binary in `/opt/` (`MEDIUM`) | `HIGH` / `MEDIUM` | `T1548.001` |
 | `HOST-BRUTE-FORCE` | `>= 5` failed password authentication attempts from a single IP | `MEDIUM` | `T1110.001` |
-| `HOST-RECENT-CHANGE` | File `ctime` changed within 7 days of newest indexed timestamp in watched OS/web paths | `LOW` | — |
+| `HOST-RECENT-CHANGE` | File `ctime` changed within 7 days of host `collected_at_utc` (or newest indexed timestamp) in watched OS/web paths | `LOW` | — |
 
 ### Cross-View Checks, Stealth & Context Chains
 - **5 Kernel Cross-View Checks (`crossview/checks.jsonl`):** Compares `/proc` `getdents64` vs sequential `statx` PID walk, `/proc/net` vs `AF_NETLINK SOCK_DIAG` (with dual-pass race recheck so transient closing sockets mark `CONSISTENT`/`RACED` rather than false `OBSERVATION_TAMPERED`), `/proc/modules` vs `/sys/module/*/initstate`, directory `getdents64` vs `statx`, and `bpf()` programs.
@@ -134,9 +134,9 @@ toolkit doctor
 
 ---
 
-## 5. Verification & Live Walkthrough (Mentor Demo Flow)
+## 5. Verification & Live Walkthrough
 
-Every check below runs safely without modifying host OS configuration. Run Steps 1–5 in sequence for a complete live walkthrough:
+Every check below runs safely without modifying host OS configuration. Run Steps 1–5 in sequence for a complete verification pass:
 
 ### Step 1 — Verify Toolchain & Kernel Sandbox
 ```bash
@@ -181,7 +181,7 @@ python3 -m unittest discover -s tests/adversarial -v
 python3 -m unittest discover -s tests/vm_ci -v
 python3 -m unittest discover -s tests -p "test_member1_e2e.py" -v
 ```
-Runs all 50 unit, host-rule, offline-derivation, safe-tar, remote-packaging, adversarial C collector, parser fuzzing, baseline-diff, tamper-detection, and end-to-end CLI tests (matching `.github/workflows/tests.yml`).
+Runs all 53 unit, line-scoped YARA, host-rule, offline-derivation, safe-tar, remote-packaging, adversarial C collector, parser fuzzing, baseline-diff, tamper-detection, and end-to-end CLI tests (matching `.github/workflows/tests.yml`).
 
 ### Step 6 — Disposable Lab VM Compromise Tiers *(Isolated VM Only)*
 Tier setup scripts modify `/etc/cron.d`, `/etc/systemd/system`, `/var/log/auth.log`, `/root/.ssh/authorized_keys`, or `/etc/ld.so.preload` and refuse to run without `--confirm-lab-vm`:
@@ -197,9 +197,8 @@ sudo toolkit lab run-tier 1 --confirm-lab-vm --cleanup
 
 ---
 
-## 6. Architecture Docs & Team
+## 6. Architecture Docs & Contributors
 
-- Deep-dive docs: [docs/architecture.md](docs/architecture.md) · [docs/threat-model.md](docs/threat-model.md) · [docs/evidence-format.md](docs/evidence-format.md) · [docs/kernel-compat-and-fallbacks.md](docs/kernel-compat-and-fallbacks.md) · [docs/limitations.md](docs/limitations.md)
-- **Project:** Linux Host Forensics and Triage Toolkit for Compromised Servers (`toolkit`)
-- **Team:** Akshar Maheshwari · Om Chandra · Tusar Jha
-- **Mentor:** Aabhaas Singhal
+- **Deep-Dive Docs:** [docs/architecture.md](docs/architecture.md) · [docs/threat-model.md](docs/threat-model.md) · [docs/evidence-format.md](docs/evidence-format.md) · [docs/kernel-compat-and-fallbacks.md](docs/kernel-compat-and-fallbacks.md) · [docs/limitations.md](docs/limitations.md) · [PATCH_NOTES.md](PATCH_NOTES.md)
+- **Project:** `toolkit` — Linux Host Forensics and Triage Toolkit for Compromised Servers
+- **Contributors:** Akshar Maheshwari · Om Chandra · Tusar Jha
