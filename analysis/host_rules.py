@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 import re
 from collections import Counter
 from typing import Any
@@ -99,6 +100,11 @@ def _scan_index(files: dict[str, bytes]) -> list[dict[str, Any]]:
     if not entries:
         return []
     newest = max(item["ctime"] for item in entries.values())
+    try:  # measure "recent" from when the host was collected, not from its newest file
+        stamp = json.loads(files["volatile/host_info.json"])["collected_at_utc"]
+        newest = datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+    except (KeyError, ValueError, TypeError):
+        pass
     out: list[dict[str, Any]] = []
     for path, item in sorted(entries.items()):
         if item["mode"] & 0o170000 != 0o100000:  # regular files only
