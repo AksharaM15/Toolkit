@@ -175,6 +175,9 @@ int tk_collect_volatile(const tk_config_t *cfg,
                         tk_socket_entry_t *proc_socks_out,
                         size_t *proc_socks_count_out);
 
+/* Fresh read of /proc/net tcp/udp tables (used to re-check sockets). */
+size_t tk_read_proc_sockets(tk_socket_entry_t *out, size_t max);
+
 /* collect_files.c */
 int tk_collect_files(tk_bundle_t *bundle, const char *impact_level);
 
