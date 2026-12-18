@@ -12,13 +12,14 @@
 #define FILE_CAP (4U * 1024U * 1024U)
 #define MAX_COPIES 4000
 #define MAX_INDEX 100000
+#define INDEX_PER_ROOT 8000 /* one flooded folder must not hide the others */
 #define MAX_DEPTH 6
 
 typedef struct {
     tk_bundle_t *bundle;
     const char *impact;
     tk_buf_t index;
-    size_t copies, indexed, skipped;
+    size_t copies, indexed, skipped, index_limit;
 } ctx_t;
 
 /* Keep the newest FILE_CAP bytes, so large logs keep their recent lines. */
@@ -62,7 +63,7 @@ static void copy_file(ctx_t *c, const char *path) {
 static void walk(ctx_t *c, const char *path, bool copy, int depth) {
     struct statx st;
     if (tk_sys_statx(AT_FDCWD, path, AT_SYMLINK_NOFOLLOW, STATX_BASIC_STATS, &st) != 0) return;
-    if (c->indexed < MAX_INDEX && c->index.len < 24U * 1024U * 1024U) {
+    if (c->indexed < c->index_limit && c->index.len < 24U * 1024U * 1024U) {
         tk_buf_append(&c->index, "{\"path\":", 8);
         tk_buf_append_json_str(&c->index, path);
         if (S_ISLNK(st.stx_mode)) {
@@ -133,8 +134,11 @@ int tk_collect_files(tk_bundle_t *bundle, const char *impact_level) {
     ctx_t c = {.bundle = bundle, .impact = impact_level};
     if (tk_buf_init(&c.index, 65536) != 0) return -1;
 
-    for (size_t i = 0; i < sizeof(copy_paths) / sizeof(copy_paths[0]); i++)
+    for (size_t i = 0; i < sizeof(copy_paths) / sizeof(copy_paths[0]); i++) {
+        c.index_limit = c.indexed + INDEX_PER_ROOT;
         walk(&c, copy_paths[i], true, 0);
+    }
+    c.index_limit = c.indexed + INDEX_PER_ROOT;
     copy_user(&c, "/root");
     int fd = (int)syscall(SYS_openat, AT_FDCWD, "/home", O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
     if (fd >= 0) {
@@ -154,8 +158,10 @@ int tk_collect_files(tk_bundle_t *bundle, const char *impact_level) {
         syscall(SYS_close, fd);
     }
     /* Entries already indexed above are de-duplicated by the analyzer. */
-    for (size_t i = 0; i < sizeof(index_paths) / sizeof(index_paths[0]); i++)
+    for (size_t i = 0; i < sizeof(index_paths) / sizeof(index_paths[0]); i++) {
+        c.index_limit = c.indexed + INDEX_PER_ROOT;
         walk(&c, index_paths[i], false, 0);
+    }
 
     if (c.skipped)
         fprintf(stderr, "[!] File collection skipped %zu items (limits)\n", c.skipped);
