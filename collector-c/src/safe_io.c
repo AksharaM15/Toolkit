@@ -84,6 +84,23 @@ int tk_buf_appendf(tk_buf_t *b, const char *fmt, ...) {
     return 0;
 }
 
+/* Length of the valid UTF-8 sequence at p (1-4), or 0 if the bytes are invalid. */
+size_t tk_utf8_seq_len(const unsigned char *p) {
+    if (p[0] < 0x80) return 1;
+    if (p[0] >= 0xC2 && p[0] <= 0xDF && (p[1] & 0xC0) == 0x80) return 2;
+    if (p[0] >= 0xE0 && p[0] <= 0xEF && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80) {
+        if (p[0] == 0xE0 && p[1] < 0xA0) return 0;   /* overlong */
+        if (p[0] == 0xED && p[1] >= 0xA0) return 0;  /* surrogate */
+        return 3;
+    }
+    if (p[0] >= 0xF0 && p[0] <= 0xF4 && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80 && (p[3] & 0xC0) == 0x80) {
+        if (p[0] == 0xF0 && p[1] < 0x90) return 0;   /* overlong */
+        if (p[0] == 0xF4 && p[1] >= 0x90) return 0;  /* above U+10FFFF */
+        return 4;
+    }
+    return 0;
+}
+
 int tk_buf_append_json_str(tk_buf_t *b, const char *s) {
     if (!s) {
         return tk_buf_append(b, "null", 4);
@@ -108,8 +125,17 @@ int tk_buf_append_json_str(tk_buf_t *b, const char *s) {
             if (tk_buf_append(b, "\\t", 2) != 0) return -1;
         } else if (c < 0x20) {
             if (tk_buf_appendf(b, "\\u%04x", (unsigned int)c) != 0) return -1;
-        } else {
+        } else if (c < 0x80) {
             if (tk_buf_append(b, &c, 1) != 0) return -1;
+        } else {
+            /* Names from a suspect host may hold invalid UTF-8: keep valid text, mark the rest. */
+            size_t n = tk_utf8_seq_len(p);
+            if (n == 0) {
+                if (tk_buf_append(b, "\\ufffd", 6) != 0) return -1;
+            } else {
+                if (tk_buf_append(b, p, n) != 0) return -1;
+                p += n - 1;
+            }
         }
     }
     return tk_buf_append(b, "\"", 1);
