@@ -8,6 +8,8 @@ from collections import Counter
 from typing import Any
 
 RECENT_DAYS = 7
+# Chromium/Electron apps (Chrome, 1Password, VS Code, Discord...) ship a SUID sandbox helper by design.
+KNOWN_SUID_HELPERS = {"chrome-sandbox"}
 BAD_COMMAND = re.compile(
     r"/dev/(tcp|udp)/"
     r"|\b(curl|wget)\b[^|\n]*\|\s*(ba|da)?sh\b"
@@ -101,8 +103,13 @@ def _scan_index(files: dict[str, bytes]) -> list[dict[str, Any]]:
     for path, item in sorted(entries.items()):
         if item["mode"] & 0o170000 != 0o100000:  # regular files only
             continue
-        if item["mode"] & 0o4000 and path.startswith(("/tmp/", "/var/tmp/", "/dev/shm/", "/home/", "/usr/local/", "/opt/", "/var/www/")):
-            out.append(_finding("HOST-SUID-UNUSUAL", "HIGH", "SUID file in unusual location", path, path))
+        if item["mode"] & 0o4000:
+            name = path.rsplit("/", 1)[-1]
+            if path.startswith(("/tmp/", "/var/tmp/", "/dev/shm/", "/home/", "/usr/local/", "/var/www/")):
+                out.append(_finding("HOST-SUID-UNUSUAL", "HIGH", "SUID file in unusual location", path, path))
+            elif path.startswith("/opt/") and name not in KNOWN_SUID_HELPERS:
+                # Vendor apps under /opt rarely need SUID: worth a look, not an alarm.
+                out.append(_finding("HOST-SUID-UNUSUAL", "MEDIUM", "SUID file under /opt", path, path))
         watched = path.startswith(("/etc/cron", "/etc/systemd/system/", "/usr/local/", "/var/www/", "/usr/bin/", "/usr/sbin/"))
         if watched and newest - item["ctime"] <= RECENT_DAYS * 86400:
             out.append(_finding("HOST-RECENT-CHANGE", "LOW", f"Changed in the last {RECENT_DAYS} days", path, path))
