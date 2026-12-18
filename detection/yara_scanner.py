@@ -56,6 +56,7 @@ def load_yara_rules(rule_dir: str | Path) -> list[dict[str, Any]]:
                 "severity": meta.get("severity", "HIGH").upper(),
                 "tags": sorted(set(tags)),
                 "source": path.name,
+                "scope": meta.get("scope", "field").lower(),
                 "strings": strings,
                 "condition": condition,
             })
@@ -110,7 +111,12 @@ def scan_records(records: list[dict[str, Any]], rule_dir: str | Path) -> list[di
         for record in records:
             source = record.get("_artifact_path") or record.get("path")
             for text in _text_values(record):
-                finding = scan_text(text, rule, str(source) if source else None)
+                # scope = "line" keeps every string of a rule inside one line (one command).
+                parts = text.splitlines() or [text] if rule.get("scope") == "line" else [text]
+                finding = next(
+                    (f for part in parts if (f := scan_text(part, rule, str(source) if source else None))),
+                    None,
+                )
                 if finding:
                     findings.append(finding)
                     break
