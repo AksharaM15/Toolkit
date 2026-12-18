@@ -551,6 +551,18 @@ static void parse_proc_net_file(const char *path,
     free(raw);
 }
 
+size_t tk_read_proc_sockets(tk_socket_entry_t *out, size_t max) {
+    tk_buf_t scratch;
+    size_t count = 0;
+    if (tk_buf_init(&scratch, 4096) != 0) return 0;
+    parse_proc_net_file("/proc/net/tcp", "tcp", false, &scratch, out, &count, max);
+    parse_proc_net_file("/proc/net/tcp6", "tcp6", true, &scratch, out, &count, max);
+    parse_proc_net_file("/proc/net/udp", "udp", false, &scratch, out, &count, max);
+    parse_proc_net_file("/proc/net/udp6", "udp6", true, &scratch, out, &count, max);
+    tk_buf_free(&scratch);
+    return count;
+}
+
 int tk_collect_volatile(const tk_config_t *cfg,
                         const tk_host_info_t *host,
                         const tk_sandbox_status_t *sb,
