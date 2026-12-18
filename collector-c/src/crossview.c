@@ -231,6 +231,15 @@ static bool sock_in_proc_view(uint16_t sport, uint16_t dport, uint64_t inode,
     return false;
 }
 
+#define TK_MAX_HIDDEN 256
+#define TK_SOCKET_PASSES 3
+
+typedef struct {
+    uint64_t inode;
+    char id[96];
+} hidden_sock_t;
+
+/* Collect sockets the kernel reports that this /proc/net snapshot lacks. */
 static int query_netlink_family(int nl_fd,
                                 uint8_t family,
                                 uint8_t protocol,
@@ -238,9 +247,8 @@ static int query_netlink_family(int nl_fd,
                                 const tk_socket_entry_t *proc_socks,
                                 size_t proc_socks_count,
                                 int *nl_count,
-                                int *hidden_count,
-                                tk_buf_t *disc,
-                                bool *first_disc) {
+                                hidden_sock_t *hidden,
+                                size_t *hidden_n) {
     struct {
         struct nlmsghdr nlh;
         struct inet_diag_req_v2 req;
@@ -274,17 +282,14 @@ static int query_netlink_family(int nl_fd,
                 uint16_t sport = ntohs(dm->id.idiag_sport);
                 uint16_t dport = ntohs(dm->id.idiag_dport);
                 /* Skip TIME_WAIT (6) / CLOSE (7) ephemeral state churn */
-                if (dm->idiag_state != 6 && dm->idiag_state != 7 && dm->idiag_inode != 0) {
-                    if (!sock_in_proc_view(sport, dport, dm->idiag_inode, proto_label,
-                                           proc_socks, proc_socks_count)) {
-                        char id_buf[96];
-                        snprintf(id_buf, sizeof(id_buf), "%s:sport=%u:dport=%u:ino=%u",
-                                 proto_label, sport, dport, dm->idiag_inode);
-                        (*hidden_count)++;
-                        append_discrepancy(disc, first_disc, id_buf,
-                                           "netlink_sock_diag", "proc_net",
-                                           "Socket returned by AF_NETLINK SOCK_DIAG absent from /proc/net");
-                    }
+                if (dm->idiag_state != 6 && dm->idiag_state != 7 && dm->idiag_inode != 0 &&
+                    !sock_in_proc_view(sport, dport, dm->idiag_inode, proto_label,
+                                       proc_socks, proc_socks_count) &&
+                    *hidden_n < TK_MAX_HIDDEN) {
+                    hidden_sock_t *e = &hidden[(*hidden_n)++];
+                    e->inode = dm->idiag_inode;
+                    snprintf(e->id, sizeof(e->id), "%s:sport=%u:dport=%u:ino=%u",
+                             proto_label, sport, dport, dm->idiag_inode);
                 }
             }
             h = NLMSG_NEXT(h, n);
@@ -306,27 +311,74 @@ static void check_sockets_crossview(const tk_socket_entry_t *proc_socks,
         return;
     }
 
+    hidden_sock_t *hidden = calloc(TK_MAX_HIDDEN, sizeof(*hidden));
+    hidden_sock_t *prior = calloc(TK_MAX_HIDDEN, sizeof(*prior));
+    tk_socket_entry_t *fresh = malloc(sizeof(*fresh) * TK_MAX_SOCKETS);
+    if (!hidden || !prior || !fresh) {
+        free(hidden); free(prior); free(fresh);
+        syscall(SYS_close, nl_fd);
+        emit_crossview_record(out, "network_sockets", "proc_net", "netlink_sock_diag",
+                              (int)proc_socks_count, 0, "UNAVAILABLE", "UNVERIFIED",
+                              "out_of_memory", "[]");
+        return;
+    }
+
+    /* A connection opened after the first /proc/net read looks hidden. Re-read
+     * /proc/net before each pass and keep only sockets missing on every pass. */
+    const tk_socket_entry_t *view = proc_socks;
+    size_t view_n = proc_socks_count;
+    size_t prior_n = 0;
+    size_t hidden_n = 0;
+    bool seen_first_mismatch = false;
+    int nl_count = 0;
+    for (int pass = 0; pass < TK_SOCKET_PASSES; pass++) {
+        if (pass > 0) {
+            view_n = tk_read_proc_sockets(fresh, TK_MAX_SOCKETS);
+            view = fresh;
+        }
+        hidden_n = 0;
+        nl_count = 0;
+        query_netlink_family(nl_fd, AF_INET, IPPROTO_TCP, "tcp", view, view_n, &nl_count, hidden, &hidden_n);
+        query_netlink_family(nl_fd, AF_INET6, IPPROTO_TCP, "tcp6", view, view_n, &nl_count, hidden, &hidden_n);
+        query_netlink_family(nl_fd, AF_INET, IPPROTO_UDP, "udp", view, view_n, &nl_count, hidden, &hidden_n);
+        query_netlink_family(nl_fd, AF_INET6, IPPROTO_UDP, "udp6", view, view_n, &nl_count, hidden, &hidden_n);
+        if (pass == 0) {
+            seen_first_mismatch = hidden_n > 0;
+        } else {
+            size_t kept = 0;  /* keep only sockets that were also hidden on the previous pass */
+            for (size_t i = 0; i < hidden_n; i++) {
+                for (size_t k = 0; k < prior_n; k++) {
+                    if (prior[k].inode == hidden[i].inode) { hidden[kept++] = hidden[i]; break; }
+                }
+            }
+            hidden_n = kept;
+        }
+        if (hidden_n == 0) break;
+        memcpy(prior, hidden, hidden_n * sizeof(*hidden));
+        prior_n = hidden_n;
+    }
+    syscall(SYS_close, nl_fd);
+
     tk_buf_t disc;
     tk_buf_init(&disc, 512);
     tk_buf_append(&disc, "[", 1);
     bool first = true;
-    int nl_count = 0;
-    int hidden_count = 0;
-
-    query_netlink_family(nl_fd, AF_INET, IPPROTO_TCP, "tcp", proc_socks, proc_socks_count, &nl_count, &hidden_count, &disc, &first);
-    query_netlink_family(nl_fd, AF_INET6, IPPROTO_TCP, "tcp6", proc_socks, proc_socks_count, &nl_count, &hidden_count, &disc, &first);
-    query_netlink_family(nl_fd, AF_INET, IPPROTO_UDP, "udp", proc_socks, proc_socks_count, &nl_count, &hidden_count, &disc, &first);
-    query_netlink_family(nl_fd, AF_INET6, IPPROTO_UDP, "udp6", proc_socks, proc_socks_count, &nl_count, &hidden_count, &disc, &first);
-    syscall(SYS_close, nl_fd);
-
+    for (size_t i = 0; i < hidden_n; i++) {
+        append_discrepancy(&disc, &first, hidden[i].id, "netlink_sock_diag", "proc_net",
+                           "Socket returned by AF_NETLINK SOCK_DIAG absent from /proc/net on every re-check");
+    }
     tk_buf_append(&disc, "]", 1);
 
-    const char *status = hidden_count > 0 ? "OBSERVATION_TAMPERED" : "CONSISTENT";
+    const char *status = hidden_n > 0 ? "OBSERVATION_TAMPERED" : "CONSISTENT";
+    const char *consistency = (hidden_n == 0 && seen_first_mismatch) ? "RACED" : "CONSISTENT";
     emit_crossview_record(out, "network_sockets",
                           "proc_net", "netlink_sock_diag",
-                          (int)proc_socks_count, nl_count,
-                          status, "CONSISTENT", NULL, disc.data);
+                          (int)view_n, nl_count,
+                          status, consistency,
+                          (hidden_n == 0 && seen_first_mismatch) ? "transient_socket_race_cleared_on_recheck" : NULL,
+                          disc.data);
     tk_buf_free(&disc);
+    free(hidden); free(prior); free(fresh);
 }
 
 /* 3. Cross-view Kernel Modules: /proc/modules vs /sys/module/<name>/initstate */
