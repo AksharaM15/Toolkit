@@ -135,6 +135,7 @@ int tk_buf_init(tk_buf_t *b, size_t initial_cap);
 void tk_buf_free(tk_buf_t *b);
 int tk_buf_append(tk_buf_t *b, const void *data, size_t len);
 int tk_buf_appendf(tk_buf_t *b, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+size_t tk_utf8_seq_len(const unsigned char *p);
 int tk_buf_append_json_str(tk_buf_t *b, const char *s);
 
 int tk_sys_statx(int dirfd, const char *path, int flags, unsigned int mask, struct statx *stx);
