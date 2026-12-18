@@ -47,6 +47,17 @@ class HostRuleTests(unittest.TestCase):
         self.assertIn("HOST-TEMP-EXEC", ids({"host/etc/systemd/system/lab.service": unit}))
         self.assertEqual(ids({"host/etc/systemd/system/ok.service": b"[Service]\nExecStart=/usr/bin/sshd -D\n"}), set())
 
+    def test_recent_is_measured_from_collection_time(self):
+        row = {"path": "/etc/cron.d/x", "mode": 0o100644, "uid": 0, "size": 1, "mtime": 0, "ctime": 1_000_000}
+        def run(collected):
+            files = {
+                "host/file_index.jsonl": (json.dumps(row) + "\n").encode(),
+                "volatile/host_info.json": json.dumps({"collected_at_utc": collected}).encode(),
+            }
+            return [f["id"] for f in scan_host_files(files)]
+        self.assertIn("HOST-RECENT-CHANGE", run("1970-01-13T00:00:00Z"))   # ~1 day later
+        self.assertNotIn("HOST-RECENT-CHANGE", run("1970-03-01T00:00:00Z"))  # months later
+
 
 if __name__ == "__main__":
     unittest.main()
