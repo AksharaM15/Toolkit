@@ -1,3 +1,4 @@
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -26,6 +27,25 @@ class HostRuleTests(unittest.TestCase):
             "host/etc/profile": b"export TMPDIR=/tmp/\n",
         }
         self.assertEqual(ids(clean), set())
+
+    def test_suid_rules(self):
+        def index(path, mode=0o104755):
+            row = {"path": path, "mode": mode, "uid": 0, "size": 1, "mtime": 1, "ctime": 1}
+            return {"host/file_index.jsonl": (json.dumps(row) + "\n").encode()}
+
+        def find(path):
+            return [f for f in scan_host_files(index(path)) if f["id"] == "HOST-SUID-UNUSUAL"]
+
+        self.assertEqual(find("/usr/local/bin/.helper")[0]["severity"], "HIGH")
+        self.assertEqual(find("/tmp/rootsh")[0]["severity"], "HIGH")
+        self.assertEqual(find("/opt/google/chrome/chrome-sandbox"), [])
+        self.assertEqual(find("/opt/1Password/chrome-sandbox"), [])
+        self.assertEqual(find("/opt/vendor/oddtool")[0]["severity"], "MEDIUM")
+
+    def test_systemd_unit_running_from_tmp(self):
+        unit = b"[Service]\nExecStart=/tmp/toolkit-lab-payload.sh\n"
+        self.assertIn("HOST-TEMP-EXEC", ids({"host/etc/systemd/system/lab.service": unit}))
+        self.assertEqual(ids({"host/etc/systemd/system/ok.service": b"[Service]\nExecStart=/usr/bin/sshd -D\n"}), set())
 
 
 if __name__ == "__main__":
