@@ -32,5 +32,6 @@
 ## 4. Current Offline Analyzer & Collector Scope Notes
 
 - **Detection Subsets (`rules/`):** Built-in `detection/sigma_engine.py` and `detection/yara_scanner.py` implement dependency-free JSON-YAML Sigma and text-only YARA subsets (binary ELF YARA scanning requires external `yara-python` integration if added later).
+- **systemd Journal:** Only traditional text logs (`auth.log`, `secure`) are collected. On systems that log only to the binary journal (many Arch-based distributions), authentication events are not captured; export them with `journalctl` before triage.
 - **Package Integrity Scope:** `collectors/packages.py` currently implements `dpkg` `.md5sums` verification; full `rpm` DB verification and `collector-c` native C persistence/log/package collectors are not yet unified into the C binary.
 - **Lab Coverage:** Checked-in `lab/ground_truth.yaml` scores inert synthetic fixtures; live VM scripts (`lab/setup_tier*.sh`) require a disposable Ubuntu LTS VM/container to run full OS-level compromises safely.
