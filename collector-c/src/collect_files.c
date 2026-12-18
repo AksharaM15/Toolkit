@@ -28,7 +28,10 @@ static void copy_file(ctx_t *c, const char *path) {
         c->skipped++;
         return;
     }
-    for (char *p = name; *p; p++) if (*p == '\\') *p = '_';
+    for (unsigned char *p = (unsigned char *)name; *p;) {
+        size_t n = *p == '\\' ? 0 : tk_utf8_seq_len(p);  /* tar names stay valid UTF-8 */
+        if (n == 0) { *p++ = '_'; } else { p += n; }
+    }
     bool noatime = false;
     int fd = tk_open_readonly_safe(AT_FDCWD, path, true, &noatime);
     if (fd < 0) return;
