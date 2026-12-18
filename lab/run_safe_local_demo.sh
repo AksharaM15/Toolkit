@@ -112,18 +112,15 @@ preload_pid = int(sys.argv[4])
 sys.path.insert(0, str(repo))
 
 from evidence.custody import append_custody_event_jsonl  # noqa: E402
-from evidence.signing import generate_ed25519_keypair, sign_manifest, verify_tar_against_manifest  # noqa: E402
-from cli import _extract_tar_safely  # noqa: E402
+from evidence.signing import sign_manifest, verify_tar_against_manifest  # noqa: E402
+from cli import _analyst_keypair, _extract_tar_safely  # noqa: E402
 
 manifest_path = demo / "collector_manifest.json"
 raw_tar = demo / "bundle.tar"
 manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 
-keys_dir = demo / "keys"
-priv = keys_dir / "ed25519_priv.pem"
-pub = keys_dir / "ed25519_pub.pem"
+priv, pub = _analyst_keypair(demo)
 sig_path = demo / "manifest.sig"
-generate_ed25519_keypair(priv, pub)
 sig_bytes = sign_manifest(manifest, priv, sig_path)
 verify = verify_tar_against_manifest(raw_tar, manifest, sig_bytes, pub)
 assert verify["signature_valid"] and verify["all_hashes_match"]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import tarfile
 from pathlib import Path
@@ -373,10 +374,13 @@ def enrich_and_rank_report(
         if proc and (proc.get("flags") or {}).get("collector_self"):
             muted_count += 1
             continue
-        if fid in allow["ignored_rule_ids"] or path_val in allow["ignored_paths"]:
+        if fid in allow["ignored_rule_ids"] or any(fnmatch.fnmatchcase(path_val, pat) for pat in allow["ignored_paths"]):
             muted_count += 1
             continue
-        if proc and (str(proc.get("comm", "")) in allow["ignored_comms"] or str(proc.get("exe_path", "")) in allow["ignored_paths"]):
+        if proc and (
+            str(proc.get("comm", "")) in allow["ignored_comms"]
+            or any(fnmatch.fnmatchcase(str(proc.get("exe_path", "")), pat) for pat in allow["ignored_paths"])
+        ):
             muted_count += 1
             continue
 

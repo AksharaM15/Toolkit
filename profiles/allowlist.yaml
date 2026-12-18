@@ -2,7 +2,8 @@
   "description": "Default known-good analyst allowlist to suppress benign environment noise without hiding it silently.",
   "ignored_paths": [
     "/usr/bin/python3",
-    "/usr/lib/systemd/systemd"
+    "/opt/*/chrome-sandbox",
+    "/opt/google/chrome/chrome-sandbox"
   ],
   "ignored_comms": [],
   "ignored_ips": [
