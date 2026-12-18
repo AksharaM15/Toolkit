@@ -1111,9 +1111,16 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("\ntoolkit: interrupted", file=sys.stderr)
         return 130
+    except BrokenPipeError:
+        # Output was piped to something like `head`; exit quietly without a traceback.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 0
     except (FileNotFoundError, ValueError, ReplayError, json.JSONDecodeError) as exc:
         print(f"toolkit: error: {terminal_safe(exc)}", file=sys.stderr)
         return 2
+    except (RuntimeError, OSError) as exc:  # e.g. SSH connection or host-key failures
+        print(f"toolkit: error: {terminal_safe(exc)}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
