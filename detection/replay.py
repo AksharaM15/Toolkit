@@ -45,6 +45,7 @@ def _bundle_files(case_path: Path) -> Iterator[tuple[str, bytes]]:
         raise ReplayError(f"case path must not be a symlink: {case_path}")
     if case_path.is_dir():
         root = case_path.resolve()
+        has_sealed_layout = (root / "manifest.json").is_file() and (root / "artifacts").is_dir()
         total = 0
         for path in sorted(root.rglob("*")):
             if path.is_symlink() or not path.is_file():
@@ -52,13 +53,19 @@ def _bundle_files(case_path: Path) -> Iterator[tuple[str, bytes]]:
             resolved = path.resolve()
             if not resolved.is_relative_to(root):
                 raise ReplayError(f"artifact escapes case directory: {path}")
+            rel = path.relative_to(root).as_posix()
+            if has_sealed_layout:
+                if rel.startswith("artifacts/"):
+                    rel = rel[len("artifacts/"):]
+                elif rel not in {"manifest.json", "manifest.sig", "custody.jsonl", "custody.sig"}:
+                    continue
             size = path.stat().st_size
             total += size
             if total > MAX_TOTAL_BYTES:
                 raise ReplayError(f"case exceeds {MAX_TOTAL_BYTES} total bytes")
             if size > MAX_ARTIFACT_BYTES:
                 raise ReplayError(f"artifact exceeds {MAX_ARTIFACT_BYTES} bytes: {path}")
-            yield path.relative_to(root).as_posix(), path.read_bytes()
+            yield rel, path.read_bytes()
         return
 
     if not case_path.is_file():

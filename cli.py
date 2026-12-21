@@ -826,15 +826,18 @@ def _load_snapshot_dir(case_path: Path) -> dict[str, Any]:
     ]
 
     if src.is_dir():
+        root_dir = (src / "artifacts") if (src / "artifacts").is_dir() and not (src / "volatile").is_dir() else src
         for key, rel in json_rels:
-            p = src / rel
+            p = root_dir / rel
             if p.is_file():
                 snap[key] = json.loads(p.read_text(encoding="utf-8"))
         for key, rel in jsonl_rels:
-            p = src / rel
+            p = root_dir / rel
             if p.is_file():
                 snap[key] = [json.loads(ln) for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
-    elif src.is_file() and src.suffix.lower() in (".tar", ".gz", ".tgz"):
+        if not snap and (src / "bundle.tar").is_file():
+            src = src / "bundle.tar"
+    if src.is_file() and src.suffix.lower() in (".tar", ".gz", ".tgz"):
         rel_lookup = {rel: (key, False) for key, rel in json_rels}
         rel_lookup.update({rel: (key, True) for key, rel in jsonl_rels})
         with tarfile.open(src, "r:*") as tf:
