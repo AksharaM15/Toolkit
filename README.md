@@ -28,13 +28,13 @@ Standard response scripts run target binaries (`ps`, `ss`, `ls`, `find`) and wri
 
 1. **Remote & Local Parity via Static C Collection + Offline Derivation (`collect_files.c` -> `analysis/derive.py`):** On `standard`, `full`, and `targeted` profiles, `toolkit-collect-static` reads raw persistence paths (`/etc/passwd`, `/etc/sudoers*`, `cron*`, `systemd`, `authorized_keys`, shell profiles/histories, `/etc/ld.so.preload`, `sshd_config`, `/etc/hosts`, `/etc/resolv.conf`, `/var/lib/dpkg/status`, `/var/www`, `auth.log*`/`secure`) using `O_NOATIME`/`O_NOFOLLOW`, keeps the newest 4 MB of large logs, enforces UTF-8/path safety (`tk_utf8_seq_len`), caps each watched root at 8,000 indexed entries (`INDEX_PER_ROOT` so one flooded directory cannot starve others), and derives structured persistence, log, stealth, and package records offline on the analyst workstation.
 2. **Automatic Attack Reconstruction Engine (`toolkit reconstruct`):** Correlates observed evidence dynamically into chronological kill-chain stages (`Initial Access` -> `Execution` -> `Persistence` -> `Defense Evasion` -> `Command & Control / Impact`) and causal artifact links (parent spawn, recovered ELF binary, evasion env, remote socket).
-3. **Context-Aware IOC Detection (`toolkit triage` / `findings`):** Checks process lineage (web/SSH/cron services spawning `/tmp` or deleted binaries), prioritizes high-signal runtime indicators ahead of benign JIT mappings, mutes `COLLECTOR_ACTIVITY` self-noise and known-good entries in [profiles/allowlist.yaml](profiles/allowlist.yaml) (including wildcard path matching), and ranks findings `0–100` using **Severity + Corroboration Confidence + Evidence Quality**.
+3. **Context-Aware IOC Detection & Feeds (`toolkit triage` / `findings` / `ioc`):** Checks process lineage (web/SSH/cron services spawning `/tmp` or deleted binaries), matches case IPs/domains/URLs/hashes against MISP JSON & `abuse.ch` Feodo/URLhaus/ThreatFox feeds (`--ioc-feed`), prioritizes high-signal runtime indicators ahead of benign JIT mappings, mutes `COLLECTOR_ACTIVITY` self-noise and `ignored_ips` / `ignored_paths` / CIDR ranges in [profiles/allowlist.yaml](profiles/allowlist.yaml), and ranks findings `0–100` using **Severity + Corroboration Confidence + Evidence Quality**.
 4. **Tamper Protection & Active Tamper Detection (`toolkit verify` / `proof`):**
-   - *Protection:* Enforces `PR_SET_NO_NEW_PRIVS`, `Landlock`, and `seccomp-bpf` read-only locks, refuses target-disk writes (`st_dev`), preserves `atime` (`O_NOATIME`), streams atomically over SSH via `.partial` files, refuses non-empty case directories, seals manifests with RFC 8785 SHA-256 + Ed25519 using a workstation key outside case folders (`~/.config/toolkit/keys/`), and chains `custody.jsonl`.
-   - *Detection:* Catches `.tar` byte flips, edited custody chains, duplicate/traversal archive paths, and forged signatures—and flags host anti-forensics (`OBSERVATION_TAMPERED`, timestomped metadata, wiped logs, `/dev/null` history symlinks, deleted running binaries, and `LD_PRELOAD`).
-5. **MITRE ATT&CK Mapping (`toolkit export --format navigator`):** Maps all Sigma, YARA, `HOST-*`, stealth, and attack-chain detections to Enterprise ATT&CK Technique IDs and Tactics, surfaced in the CLI, white HTML report, and ATT&CK Navigator export.
-6. **Historical Baselining & Comparison (`toolkit diff`):** Compares clean snapshots against compromised cases (directories or `.tar` bundles) across persistence files, `dpkg` packages, `statx` metadata, running executables, sockets, DNS/hosts config hashes, and cross-view states.
-7. **Unified Chronological UTC Timeline (`toolkit timeline`):** Combines host boot (`boot_time_unix`), process launch times (`boot_time + start_time_ticks`), `auth.log`/`secure` `auth_events`, `mtime`/`ctime` timestomp divergences, persistence changes, package mismatches, stealth checks, cross-view tamper alerts, Forensic Impact Ledger entries, and custody events in one UTC timeline.
+   - *Protection:* Enforces `PR_SET_NO_NEW_PRIVS`, `Landlock`, and `seccomp-bpf` read-only locks, refuses target-disk writes (`st_dev`), preserves `atime` (`O_NOATIME`), streams atomically over SSH via `.partial` files, refuses non-empty case directories, seals manifests with RFC 8785 SHA-256 + Ed25519 using a workstation key outside case folders (`~/.config/toolkit/keys/`), and chains `custody.jsonl` anchored with an Ed25519 tail signature (`custody.sig`).
+   - *Detection:* Catches `.tar` byte flips, edited/truncated/multi-deleted custody chains and trailing record deletion (`custody.sig`), duplicate/traversal archive paths, and forged signatures—and flags host anti-forensics (`OBSERVATION_TAMPERED`, timestomped metadata, wiped logs, `/dev/null` history symlinks, deleted running binaries, and `LD_PRELOAD`).
+5. **MITRE ATT&CK STIX & Community Sigma Engine (`toolkit attack` / `sigma` / `export`):** Ingests official MITRE ATT&CK Enterprise STIX 2.1 (`enterprise-attack.json`), evaluates YAML/JSON community Sigma rules (`|all`, `|re`, `|base64`, `|base64offset`, `1 of ...` / `all of ...`, Linux field aliases), explicitly surfaces unsupported Sigma modifiers (`RuleFormatError`), and exports ATT&CK Navigator layers & STIX 2.1 bundles.
+6. **Historical Baselining & Multi-Run Drift (`toolkit diff` / `baseline`):** Compares clean snapshots against compromised cases (`toolkit diff`) and stores sequential collections in SQLite (`baseline_collections`) via `toolkit baseline record|report`, flagging compromises already present in Collection #1 (`pre_existing_compromise_in_baseline`).
+7. **Unified Chronological UTC Timeline & Gap Analysis (`toolkit timeline`):** Combines host boot (`boot_time_unix`), process launch times (`boot_time + start_time_ticks`), raw `journalctl -o json` streams (`--journal`), `auth.log`/`secure` `auth_events`, `mtime`/`ctime` timestomp divergences, persistence changes, package mismatches, stealth checks, cross-view tamper alerts, and custody events—annotated with `collected_at_utc`, `timestamp_provenance`, and automatic `JOURNAL_SEQUENCE_GAP`, `QUIET_LOG_GAP`, `TIMESTAMP_PROVENANCE_ANOMALY`, and `FUTURE_EVENT_TIMESTAMP` detection.
 
 | Capability | `toolkit` | UAC / CatScale | `rkhunter` / `chkrootkit` |
 | :--- | :--- | :--- | :--- |
@@ -117,13 +117,17 @@ toolkit doctor
 | `toolkit collect --dry-run` | Probe kernel `no_new_privs`, `Landlock`, `seccomp`, `hidepid`, and `st_dev` guardrails |
 | `toolkit collect --output DIR` | Run static C collector into fresh directory, derive records & seal with Ed25519 |
 | `toolkit remote collect USER@HOST --output DIR` | Stream static C collector (`standard` default) over SSH into signed workstation bundle |
-| `toolkit verify CASE` | Verify SHA-256 hashes, Ed25519 signature (against workstation key or `--public-key`) & custody chain |
-| `toolkit triage CASE` | Print 60s verdict, Risk Score, chains, ATT&CK techniques & Top-5 threats |
+| `toolkit verify CASE` | Verify SHA-256 hashes, Ed25519 manifest & `custody.sig` tail anchor & custody chain |
+| `toolkit triage CASE` | Print 60s verdict, Risk Score, chains, ATT&CK techniques & Top-5 threats (`--ioc-feed`) |
 | `toolkit reconstruct CASE` | Show automatic multi-stage kill-chain reconstruction, causal graph & tamper status |
 | `toolkit findings CASE` | List all context-aware Sigma, YARA, `HOST-*`, stealth & chain findings |
+| `toolkit ioc extract\|match CASE` | Extract bundle IOCs or match against MISP JSON / `abuse.ch` CSV feeds (honors `ignored_ips`) |
+| `toolkit sigma features\|run` | Print supported/unsupported Sigma matrix or run unmodified YAML rules cleanly |
+| `toolkit attack load-stix FILE` | Parse official MITRE ATT&CK Enterprise STIX 2.1 bundle (`enterprise-attack.json`) |
 | `toolkit process-tree CASE` | Show flagged processes pinned above the full parent-child hierarchy |
-| `toolkit timeline CASE` | Print unified UTC timeline (boot, PID starts, `auth.log`, metadata, ledger, custody) |
+| `toolkit timeline CASE` | Print unified UTC timeline + `timestamp_provenance` (`--journal FILE`, `--gaps`, `--json`) |
 | `toolkit diff BASELINE CURRENT` | Compare baseline vs current `.tar`/directory (`--format text\|json`) |
+| `toolkit baseline record\|report` | Track sequential host collections in SQLite & report drift / pre-existing compromises |
 | `toolkit replay CASE` | Deterministic offline Sigma/YARA/host-rule/correlation replay (`--output out.json`) |
 | `toolkit tui CASE` | Launch 4-screen colorized TUI (`1–4` tabs, `w` open HTML report, `c` open BSA cert, `q` quit) |
 | `toolkit report CASE --format html --output r.html --open` | Render print-ready white CSP-hardened HTML/MD/JSON report & open in browser |
@@ -183,8 +187,15 @@ python3 -m unittest discover -s tests -p "test_member1_e2e.py" -v
 ```
 Runs all 53 unit, line-scoped YARA, host-rule, offline-derivation, safe-tar, remote-packaging, adversarial C collector, parser fuzzing, baseline-diff, tamper-detection, and end-to-end CLI tests (matching `.github/workflows/tests.yml`).
 
-### Step 6 — Disposable Lab VM Compromise Tiers *(Isolated VM Only)*
-Tier setup scripts modify `/etc/cron.d`, `/etc/systemd/system`, `/var/log/auth.log`, `/root/.ssh/authorized_keys`, or `/etc/ld.so.preload` and refuse to run without `--confirm-lab-vm`:
+### Step 6 — End-to-End 6-Area Evaluation & Disposable VM Lab
+Run all six reproducible validation tracks (isolated `ubuntu:24.04` multi-stage attack reconstruction, live `abuse.ch`/MISP + `ignored_ips`, 4 custody tamper scenarios, official MITRE ATT&CK STIX + 20 unmodified SigmaHQ Linux rules, 3-run SQLite host baselining + dirty initial baseline, and raw `journalctl -o json` provenance & gap analysis):
+```bash
+python3 lab/run_evaluation.py          # live fetch into /tmp/toolkit-eval
+python3 lab/run_evaluation.py --offline # reuse cached feeds
+```
+See verified metrics, hashes, and test matrices in [docs/evaluation-report.md](docs/evaluation-report.md).
+
+For standalone host VM compromise tiers (modify `/etc/cron.d`, `/etc/systemd/system`, `/var/log/auth.log`, `/root/.ssh/authorized_keys`, or `/etc/ld.so.preload`; refuse without `--confirm-lab-vm`):
 ```bash
 sudo toolkit lab run-tier 1 --confirm-lab-vm   # Cron, systemd, SSH command=, deleted binary
 sudo toolkit lab run-tier 2 --confirm-lab-vm   # Log wipe + statx timestomped binary
@@ -199,6 +210,6 @@ sudo toolkit lab run-tier 1 --confirm-lab-vm --cleanup
 
 ## 6. Architecture Docs & Contributors
 
-- **Deep-Dive Docs:** [docs/architecture.md](docs/architecture.md) · [docs/threat-model.md](docs/threat-model.md) · [docs/evidence-format.md](docs/evidence-format.md) · [docs/kernel-compat-and-fallbacks.md](docs/kernel-compat-and-fallbacks.md) · [docs/limitations.md](docs/limitations.md) · [PATCH_NOTES.md](PATCH_NOTES.md)
+- **Deep-Dive Docs:** [docs/architecture.md](docs/architecture.md) · [docs/threat-model.md](docs/threat-model.md) · [docs/evidence-format.md](docs/evidence-format.md) · [docs/kernel-compat-and-fallbacks.md](docs/kernel-compat-and-fallbacks.md) · [docs/evaluation-report.md](docs/evaluation-report.md) · [docs/limitations.md](docs/limitations.md) · [PATCH_NOTES.md](PATCH_NOTES.md)
 - **Project:** `toolkit` — Linux Host Forensics and Triage Toolkit for Compromised Servers
 - **Contributors:** Akshar Maheshwari · Om Chandra · Tusar Jha
