@@ -39,11 +39,18 @@ def render_markdown(report: dict[str, Any]) -> str:
         lines.append(f"| {_safe(finding.get('severity', 'INFO'))} | {_safe(identity)} | {_safe(evidence)} |")
     if not report.get("findings"):
         lines.append("| INFO | No detections or correlation leads | |")
-    lines.extend(["", "## Timeline", "", "| Time (UTC) | Source | Summary |", "|---|---|---|"])
+    lines.extend(["", "## Timeline", "", "| Time (UTC) | Provenance | Source | Summary |", "|---|---|---|---|"])
     for item in report.get("timeline", []):
-        lines.append(f"| {_safe(item.get('timestamp_utc', ''))} | {_safe(item.get('source', ''))} | {_safe(item.get('summary', ''))} |")
+        prov = item.get("timestamp_provenance", "-")
+        lines.append(f"| {_safe(item.get('timestamp_utc', ''))} | {_safe(prov)} | {_safe(item.get('source', ''))} | {_safe(item.get('summary', ''))} |")
     if not report.get("timeline"):
-        lines.append("| | | No timeline events were parsed. |")
+        lines.append("| | | | No timeline events were parsed. |")
+    gaps = report.get("timeline_gaps") or []
+    if gaps:
+        lines.extend(["", "## Timeline Gap Analysis", "", "| Gap Type | Severity | Window / Path | Reason |", "|---|---|---|---|"])
+        for g in gaps:
+            win = f"{g.get('from_utc', '')} -> {g.get('to_utc', '')}".strip(" ->") or str(g.get("path") or "-")
+            lines.append(f"| {_safe(g.get('gap_type'))} | {_safe(g.get('severity'))} | {_safe(win)} | {_safe(g.get('reason'))} |")
     lines.append("")
     return "\n".join(lines)
 
@@ -196,18 +203,36 @@ def render_html(report: dict[str, Any], redact_fn: Any | None = None) -> str:
     if not proc_rows:
         proc_rows.append("<tr><td colspan='6' class='muted'>No flagged volatile processes.</td></tr>")
 
-    # 7. Chronological UTC Timeline
+    # 7. Chronological UTC Timeline with Timestamp Provenance
     tl_rows = []
     for row in report.get("timeline") or []:
         fl = ", ".join(esc(f) for f in (row.get("flags") or []))
+        prov = esc(row.get("timestamp_provenance") or "unspecified")
+        col = esc(row.get("collected_at_utc") or "-")
         tl_rows.append(
-            f"<tr><td><code>{esc(row.get('timestamp_utc'))}</code></td>"
+            f"<tr><td><code>{esc(row.get('timestamp_utc'))}</code><div class='sub'>collected: <code>{col}</code></div></td>"
+            f"<td><code>{prov}</code></td>"
             f"<td><span class='tag'>{esc(row.get('source'))}</span></td>"
             f"<td>{esc(row.get('summary'))}</td>"
             f"<td><code>{fl or '—'}</code></td></tr>"
         )
     if not tl_rows:
-        tl_rows.append("<tr><td colspan='4' class='muted'>No timeline events parsed.</td></tr>")
+        tl_rows.append("<tr><td colspan='5' class='muted'>No timeline events parsed.</td></tr>")
+
+    # 8. Timeline Missing-Event & Gap Analysis
+    gap_rows = []
+    for g in report.get("timeline_gaps") or []:
+        gsev = str(g.get("severity", "MEDIUM")).upper()
+        gcls = "crit" if gsev == "HIGH" else "warn"
+        win = f"{g.get('from_utc', '')} -> {g.get('to_utc', '')}".strip(" ->") or str(g.get("path") or "-")
+        gap_rows.append(
+            f"<tr><td><code>{esc(g.get('gap_type'))}</code></td>"
+            f"<td><span class='pill {gcls}'>{esc(gsev)}</span></td>"
+            f"<td><code>{esc(win)}</code></td>"
+            f"<td>{esc(g.get('reason'))}</td></tr>"
+        )
+    if not gap_rows:
+        gap_rows.append("<tr><td colspan='4' class='muted'>No journal sequence gaps, quiet-window drops, or timestomp anomalies detected.</td></tr>")
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -307,8 +332,14 @@ def render_html(report: dict[str, Any], redact_fn: Any | None = None) -> str:
 
   <h2>7. Chronological UTC Timeline ({len(report.get('timeline') or [])} events)</h2>
   <table>
-    <thead><tr><th>Timestamp (UTC)</th><th>Source</th><th>Event Summary</th><th>Flags</th></tr></thead>
+    <thead><tr><th>Event &amp; Collection Time</th><th>Timestamp Provenance</th><th>Source</th><th>Event Summary</th><th>Flags</th></tr></thead>
     <tbody>{''.join(tl_rows)}</tbody>
+  </table>
+
+  <h2>8. Missing-Event &amp; Gap Analysis ({len(report.get('timeline_gaps') or [])} gaps)</h2>
+  <table>
+    <thead><tr><th>Gap Type</th><th>Severity</th><th>Window / Target</th><th>Details</th></tr></thead>
+    <tbody>{''.join(gap_rows)}</tbody>
   </table>
 
   <footer>
