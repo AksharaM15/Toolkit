@@ -95,9 +95,30 @@ def append_custody_event_jsonl(
     return record
 
 
-def verify_custody_chain_jsonl(custody_path: Path) -> tuple[bool, list[str]]:
+def sign_custody_jsonl(
+    custody_path: Path,
+    priv_key_path: Path,
+    sig_out_path: Path,
+) -> bytes:
+    """Sign finalized custody.jsonl bytes with Ed25519 so tail-record deletions cannot go undetected."""
+    from .signing import load_private_key
+
+    payload = custody_path.read_bytes()
+    signature = load_private_key(priv_key_path).sign(payload)
+    sig_out_path.parent.mkdir(parents=True, exist_ok=True)
+    sig_out_path.write_bytes(signature)
+    return signature
+
+
+def verify_custody_chain_jsonl(
+    custody_path: Path,
+    sig_path: Path | None = None,
+    pub_key_path: Path | None = None,
+    require_signature: bool = False,
+) -> tuple[bool, list[str]]:
     """
-    Verify sequence numbering, `prev_event_hash` links, and `event_hash` digests.
+    Verify sequence numbering, `prev_event_hash` links, `event_hash` digests,
+    and optional Ed25519 custody tail/file signature (`custody.sig`).
     Returns (is_valid, errors).
     """
     errors: list[str] = []
@@ -148,5 +169,20 @@ def verify_custody_chain_jsonl(custody_path: Path) -> tuple[bool, list[str]]:
             expected_prev_hash = (
                 recorded_hash if isinstance(recorded_hash, str) else calculated_hash
             )
+
+    resolved_sig = sig_path if sig_path is not None else custody_path.with_name("custody.sig")
+    if require_signature and not resolved_sig.is_file():
+        errors.append(f"Custody signature missing: {resolved_sig}")
+    elif resolved_sig.is_file() and pub_key_path is not None:
+        try:
+            from cryptography.exceptions import InvalidSignature
+            from .signing import load_public_key
+
+            pub = load_public_key(pub_key_path)
+            pub.verify(resolved_sig.read_bytes(), custody_path.read_bytes())
+        except InvalidSignature:
+            errors.append("Ed25519 custody.sig mismatch (tail truncation or tampering detected)")
+        except Exception as exc:
+            errors.append(f"Custody signature check failed: {exc}")
 
     return len(errors) == 0, errors

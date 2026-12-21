@@ -15,6 +15,7 @@ from collectors.persistence import collect_persistence
 from cli import _verification_state
 from evidence.custody import (
     append_custody_event_jsonl,
+    sign_custody_jsonl,
     verify_custody_chain_jsonl,
 )
 from evidence.signing import generate_ed25519_keypair
@@ -89,6 +90,60 @@ class TestEvidenceIntegrity(unittest.TestCase):
             valid_after_tamper, tamper_errors = verify_custody_chain_jsonl(custody_file)
             self.assertFalse(valid_after_tamper)
             self.assertTrue(len(tamper_errors) >= 1)
+
+    def test_custody_tamper_cases_including_tail_deletion_multi_delete_and_partial_truncation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            td = Path(tmpdir)
+            priv = td / "priv.pem"
+            pub = td / "pub.pem"
+            generate_ed25519_keypair(priv, pub)
+
+            custody = td / "custody.jsonl"
+            for idx in range(4):
+                append_custody_event_jsonl(
+                    custody,
+                    actor="toolkit",
+                    event=f"STEP_{idx + 1}",
+                    target_host="host-a",
+                    details={"step": idx + 1},
+                )
+            sig = td / "custody.sig"
+            sign_custody_jsonl(custody, priv, sig)
+
+            orig_lines = custody.read_text(encoding="utf-8").splitlines()
+            ok, errs = verify_custody_chain_jsonl(custody, sig_path=sig, pub_key_path=pub)
+            self.assertTrue(ok, errs)
+
+            # 1. Delete ONLY the final record: unanchored hash chain cannot tell, signed tail anchor catches it
+            custody.write_text("\n".join(orig_lines[:-1]) + "\n", encoding="utf-8")
+            unanchored_ok, _ = verify_custody_chain_jsonl(custody)
+            self.assertTrue(unanchored_ok)
+            anchored_ok, anchored_errs = verify_custody_chain_jsonl(custody, sig_path=sig, pub_key_path=pub)
+            self.assertFalse(anchored_ok)
+            self.assertTrue(any("custody.sig mismatch" in e for e in anchored_errs))
+
+            # 2. Delete multiple middle records -> seq + prev_event_hash + sig all fail
+            custody.write_text("\n".join([orig_lines[0], orig_lines[3]]) + "\n", encoding="utf-8")
+            multi_ok, multi_errs = verify_custody_chain_jsonl(custody, sig_path=sig, pub_key_path=pub)
+            self.assertFalse(multi_ok)
+            self.assertTrue(len(multi_errs) >= 2)
+
+            # 3. Partial log truncation (cut last line mid-JSON)
+            raw_text = "\n".join(orig_lines) + "\n"
+            custody.write_text(raw_text[:-18], encoding="utf-8")
+            trunc_ok, trunc_errs = verify_custody_chain_jsonl(custody, sig_path=sig, pub_key_path=pub)
+            self.assertFalse(trunc_ok)
+            self.assertTrue(any("invalid JSON" in e or "custody.sig mismatch" in e for e in trunc_errs))
+
+            # 4. Modify existing record in place
+            mod_lines = list(orig_lines)
+            obj = json.loads(mod_lines[1])
+            obj["details"]["step"] = 999
+            mod_lines[1] = json.dumps(obj, separators=(",", ":"))
+            custody.write_text("\n".join(mod_lines) + "\n", encoding="utf-8")
+            mod_ok, mod_errs = verify_custody_chain_jsonl(custody, sig_path=sig, pub_key_path=pub)
+            self.assertFalse(mod_ok)
+            self.assertTrue(any("event_hash mismatch" in e for e in mod_errs))
 
     def test_ssh_target_validation(self) -> None:
         self.assertEqual(parse_ssh_target("forensic@192.168.1.50"), "forensic@192.168.1.50")

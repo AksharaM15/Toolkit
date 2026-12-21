@@ -216,7 +216,10 @@ def _verify_manifest(files: dict[str, bytes], public_key_path: str | Path | None
     }
 
 
-def _load_custody(files: dict[str, bytes]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def _load_custody(
+    files: dict[str, bytes],
+    public_key_path: str | Path | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     raw = files.get("custody.jsonl")
     if raw is None:
         return [], {"present": False, "valid": None, "errors": []}
@@ -253,6 +256,20 @@ def _load_custody(files: dict[str, bytes]) -> tuple[list[dict[str, Any]], dict[s
         events.append(entry)
         expected_seq += 1
         expected_prev = entry.get("event_hash") if isinstance(entry.get("event_hash"), str) else calculated
+    custody_sig = files.get("custody.sig")
+    if custody_sig is not None and public_key_path is not None:
+        try:
+            from cryptography.exceptions import InvalidSignature
+            from cryptography.hazmat.primitives import serialization
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+            key = serialization.load_pem_public_key(Path(public_key_path).read_bytes())
+            if isinstance(key, Ed25519PublicKey):
+                key.verify(custody_sig, raw)
+        except InvalidSignature:
+            errors.append("Ed25519 custody.sig mismatch (tail truncation or tampering detected)")
+        except Exception as exc:
+            errors.append(f"custody.sig check failed: {exc}")
     return events, {"present": True, "valid": not errors, "errors": errors}
 
 
@@ -268,7 +285,7 @@ def replay_case(
     records: list[dict[str, Any]] = []
     parsed_payloads: dict[str, Any] = {}
     for rel_path, raw in files.items():
-        if rel_path in {"manifest.json", "manifest.sig", "custody.jsonl"}:
+        if rel_path in {"manifest.json", "manifest.sig", "custody.jsonl", "custody.sig"}:
             continue
         if rel_path.startswith("host/"):  # raw suspect files, read by host_rules
             continue
@@ -325,7 +342,7 @@ def replay_case(
         volatile_processes=volatile_processes or None,
         crossview_checks=crossview or None,
     )
-    custody_events, custody_status = _load_custody(files)
+    custody_events, custody_status = _load_custody(files, public_key_path=public_key_path)
     timeline = build_timeline(
         persistence_data=persistence if persistence["items"] else None,
         logs_and_files_data=logs if logs["logs"] or logs["file_metadata_checks"] else None,

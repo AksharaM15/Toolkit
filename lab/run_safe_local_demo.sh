@@ -111,7 +111,7 @@ preload_pid = int(sys.argv[4])
 
 sys.path.insert(0, str(repo))
 
-from evidence.custody import append_custody_event_jsonl  # noqa: E402
+from evidence.custody import append_custody_event_jsonl, sign_custody_jsonl  # noqa: E402
 from evidence.signing import sign_manifest, verify_tar_against_manifest  # noqa: E402
 from cli import _analyst_keypair, _extract_tar_safely  # noqa: E402
 
@@ -137,7 +137,10 @@ with tarfile.open(raw_tar, "r:*") as tf:
 custody_file = demo / "custody.jsonl"
 append_custody_event_jsonl(custody_file, "toolkit-collect", "COLLECTION_COMPLETED", target_host="localhost", details={"artifacts": len(manifest["artifacts"])})
 append_custody_event_jsonl(custody_file, "toolkit-demo", "ARCHIVE_VERIFIED", workstation_host="localhost", details={"ed25519_valid": True})
+cust_sig = demo / "custody.sig"
+sign_custody_jsonl(custody_file, priv, cust_sig)
 (artifacts_dir / "custody.jsonl").write_bytes(custody_file.read_bytes())
+(artifacts_dir / "custody.sig").write_bytes(cust_sig.read_bytes())
 
 procs = [json.loads(line) for line in (artifacts_dir / "volatile" / "processes.jsonl").read_text().splitlines()]
 pids = {p["pid"]: p for p in procs}

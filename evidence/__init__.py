@@ -5,6 +5,7 @@ from .custody import (
     append_custody_event_jsonl,
     canonical_event_bytes,
     compute_event_hash,
+    sign_custody_jsonl,
     verify_custody_chain_jsonl,
 )
 from .manifest import (

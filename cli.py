@@ -36,6 +36,7 @@ from evidence import (  # noqa: E402
     build_deterministic_tar,
     build_manifest,
     generate_ed25519_keypair,
+    sign_custody_jsonl,
     sign_manifest,
     verify_custody_chain_jsonl,
     verify_tar_against_manifest,
@@ -384,7 +385,10 @@ def _cmd_local_collect(args: argparse.Namespace) -> int:
         target_host=host_info["hostname"],
         details={"artifact_count": len(manifest["artifacts"]), "bundle_tar": str(bundle_tar)},
     )
+    cust_sig_path = out_dir / "custody.sig"
+    sign_custody_jsonl(custody_path, priv_key, cust_sig_path)
     (artifacts_dir / "custody.jsonl").write_bytes(custody_path.read_bytes())
+    (artifacts_dir / "custody.sig").write_bytes(cust_sig_path.read_bytes())
 
     store = EvidenceStore(out_dir / "case.sqlite3")
     for rel in ("persistence/persistence.json", "logs/logs_and_files.json", "packages/pkg_integrity.json"):
@@ -492,7 +496,10 @@ def _cmd_remote_collect(args: argparse.Namespace) -> int:
         target_host=host_info.get("hostname", args.target),
         details={"artifact_count": len(manifest["artifacts"]), "remote_binary_hash_verified": False},
     )
+    cust_sig_path = out_dir / "custody.sig"
+    sign_custody_jsonl(custody_path, priv_key, cust_sig_path)
     (artifacts_dir / "custody.jsonl").write_bytes(custody_path.read_bytes())
+    (artifacts_dir / "custody.sig").write_bytes(cust_sig_path.read_bytes())
     print(f"{_c('1;32', '[+] Remote case bundle ready:')} {out_dir} ({nbytes} streamed bytes)")
     print(f"    Verify:  toolkit verify {out_dir}")
     print(f"    Triage:  toolkit triage {out_dir}")
@@ -577,7 +584,12 @@ def _cmd_evidence_verify(args: argparse.Namespace) -> int:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         sig_bytes = sig_path.read_bytes() if sig_path.is_file() else None
         tar_res = verify_tar_against_manifest(bundle_tar, manifest, sig_bytes, pub_key)
-        cust_valid, cust_err = verify_custody_chain_jsonl(custody_path) if custody_path.is_file() else (None, [])
+        cust_sig = case_path / "custody.sig"
+        cust_valid, cust_err = (
+            verify_custody_chain_jsonl(custody_path, sig_path=cust_sig, pub_key_path=pub_key)
+            if custody_path.is_file()
+            else (None, [])
+        )
         state = _verification_state(
             bool(tar_res["all_hashes_match"]), tar_res["signature_valid"], cust_valid
         )
