@@ -22,6 +22,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from analysis.derive import derive_host_records  # noqa: E402
+from analysis.timeline import analyze_timeline_gaps, build_timeline, parse_journald_export  # noqa: E402
 from analysis.diff import diff_snapshots  # noqa: E402
 from analysis.ioc_matcher import extract_case_iocs, match_case_iocs  # noqa: E402
 from analysis.risk_and_chains import enrich_and_rank_report, load_allowlist  # noqa: E402
@@ -783,9 +784,28 @@ def _cmd_process_tree(args: argparse.Namespace) -> int:
 
 def _cmd_timeline(args: argparse.Namespace) -> int:
     report = _load_replay(args)
-    for row in report.get("timeline", []):
-        print(f"{_c('36', str(row.get('timestamp_utc')))}  [{row.get('source')}]  {terminal_safe(row.get('summary'))}")
-    if not report.get("timeline"):
+    tl = list(report.get("timeline", []))
+    gaps = list(report.get("timeline_gaps", []))
+
+    if getattr(args, "journal", None):
+        j_recs = parse_journald_export(Path(args.journal).read_bytes())
+        j_entries = build_timeline(host_info=report.get("host_info"), journal_events=j_recs)
+        tl.extend(e for e in j_entries if e.get("source") == "journald")
+        tl.sort(key=lambda r: (str(r.get("timestamp_utc", "")), str(r.get("source", ""))))
+        gaps = analyze_timeline_gaps(tl)
+
+    if getattr(args, "json", False):
+        print(json.dumps({"timeline": tl, "timeline_gaps": gaps}, indent=2, sort_keys=True))
+        return 0
+
+    for row in tl:
+        prov = row.get("timestamp_provenance") or "unknown"
+        print(f"{_c('36', str(row.get('timestamp_utc')))}  [{row.get('source')}|{prov}]  {terminal_safe(row.get('summary'))}")
+    if gaps and getattr(args, "gaps", True):
+        print(_c("1;33", f"\nMISSING-EVENT & PROVENANCE GAP ANALYSIS ({len(gaps)} findings)"))
+        for g in gaps:
+            print(_c("1;33", f"  [!] {g['gap_type']} ({g['severity']}): {g['reason']}"))
+    if not tl:
         print("No timeline events recorded in this bundle.")
     return 0
 
@@ -1155,6 +1175,10 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--public-key")
         sp.add_argument("--allowlist")
         sp.add_argument("--ioc-feed", help="Optional MISP JSON or abuse.ch CSV/JSON IOC feed")
+        if cmd_name == "timeline":
+            sp.add_argument("--journal", help="Optional raw `journalctl -o json` export file")
+            sp.add_argument("--gaps", action="store_true", default=True, help="Show missing-event and provenance gap analysis")
+            sp.add_argument("--json", action="store_true", help="Emit timeline + provenance + gaps as JSON")
         sp.set_defaults(func=fn)
 
     rc_sp = sub.add_parser("reconstruct")

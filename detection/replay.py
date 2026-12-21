@@ -14,7 +14,7 @@ except ImportError:  # pragma: no cover - same fallback as evidence modules
     jcs = None
 
 from analysis.correlate import correlate_findings
-from analysis.timeline import build_timeline
+from analysis.timeline import analyze_timeline_gaps, build_timeline, parse_journald_export
 from analysis.host_rules import scan_host_files
 from .sigma_engine import scan_events
 from .yara_scanner import scan_records
@@ -303,6 +303,11 @@ def replay_case(
     volatile_processes: list[dict[str, Any]] = []
     crossview: list[dict[str, Any]] = []
     impact_ledger: list[dict[str, Any]] = []
+    journal_events: list[dict[str, Any]] = []
+    for rel_path, raw in files.items():
+        low = rel_path.lower()
+        if ("journal" in low or "journald" in low) and low.endswith((".json", ".jsonl")):
+            journal_events.extend(parse_journald_export(raw))
     for rel_path, payload in parsed_payloads.items():
         low = rel_path.lower()
         if low.endswith("host_info.json") and isinstance(payload, dict):
@@ -314,6 +319,7 @@ def replay_case(
             logs["logs"].extend(payload.get("logs", []))
             logs["file_metadata_checks"].extend(payload.get("file_metadata_checks", []))
             logs.setdefault("auth_events", []).extend(payload.get("auth_events", []))
+            journal_events.extend(payload.get("journal_events", []))
             logs.setdefault("collected_at_utc", payload.get("collected_at_utc"))
         if "package" in low and isinstance(payload, dict):
             packages["dpkg_md5_mismatches"].extend(payload.get("dpkg_md5_mismatches", []))
@@ -353,7 +359,9 @@ def replay_case(
         packages_data=packages if packages["dpkg_md5_mismatches"] else None,
         stealth_data=stealth if stealth["items"] else None,
         host_info=host_info or None,
+        journal_events=journal_events or None,
     )
+    timeline_gaps = analyze_timeline_gaps(timeline)
     findings = sigma_findings + yara_findings + leads + scan_host_files(files)
     findings.sort(key=lambda item: (str(item.get("id", item.get("type", ""))), str(item.get("path", item.get("artifact_path", "")))))
     manifest_status = _verify_manifest(files, public_key_path)
@@ -377,6 +385,8 @@ def replay_case(
             "yara_detections": len(yara_findings),
             "correlation_leads": len(leads),
             "timeline_entries": len(timeline),
+            "timeline_gaps": len(timeline_gaps),
         },
         "timeline": timeline,
+        "timeline_gaps": timeline_gaps,
     }
