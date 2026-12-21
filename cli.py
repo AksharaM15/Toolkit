@@ -835,6 +835,73 @@ def _load_snapshot_dir(case_path: Path) -> dict[str, Any]:
     return snap
 
 
+def _cmd_baseline_record(args: argparse.Namespace) -> int:
+    case_path = Path(args.case)
+    report = _load_replay(args)
+    snap = _load_snapshot_dir(case_path)
+    store = EvidenceStore(args.db)
+    try:
+        cid = store.record_collection_snapshot(
+            case_id=str(report.get("case_id") or case_path.name),
+            snapshot=snap,
+            report=report,
+            collected_at_utc=getattr(args, "timestamp", None),
+        )
+    finally:
+        store.close()
+    print(json.dumps({"recorded_collection_id": cid, "case_id": report.get("case_id"), "db": str(args.db)}, indent=2))
+    return 0
+
+
+def _cmd_baseline_report(args: argparse.Namespace) -> int:
+    store = EvidenceStore(args.db)
+    try:
+        trend = store.generate_baseline_trend_report(hostname=getattr(args, "host", None))
+    finally:
+        store.close()
+    if args.format == "json":
+        print(json.dumps(trend, indent=2, sort_keys=True))
+    else:
+        lines = [
+            "# Longitudinal Historical Baseline & Trend Report",
+            "",
+            f"- Collections recorded: {trend['collections_count']}",
+            f"- Pre-existing compromise in initial baseline: {trend['pre_existing_compromise_in_baseline']}",
+            "",
+            "## Collection Runs",
+            "",
+            "| Run | Case ID | Collected (UTC) | Verdict | Risk Score | Procs | Sockets | Persistence | Findings |",
+            "|---|---|---|---|---|---|---|---|---|",
+        ]
+        for r in trend["runs"]:
+            lines.append(
+                f"| #{r['run_index']} | `{r['case_id']}` | `{r['collected_at_utc']}` | "
+                f"{r['overall_verdict']} | {r['overall_risk_score']}/100 | {r['processes_count']} | "
+                f"{r['sockets_count']} | {r['persistence_count']} | {r['findings_count']} |"
+            )
+        if trend["pre_existing_compromise_in_baseline"]:
+            lines.extend(["", "## Pre-Existing Baseline Alerts (Present in Run #1)", ""])
+            for f in trend["pre_existing_baseline_findings"]:
+                lines.append(f"- **[{f['severity']}] {f['id']}** on `{f['target']}`")
+        lines.extend(["", "## Sequential Drift Across Collections", ""])
+        for tr in trend["transitions"]:
+            lines.append(f"### `{tr['from_case']}` -> `{tr['to_case']}` (Risk Delta: `{tr['risk_score_delta']:+d}`)")
+            for k, v in sorted(tr["diff_summary"].items()):
+                lines.append(f"- `{k}`: {v}")
+            for nf in tr["new_findings"]:
+                lines.append(f"- **NEW FINDING:** `{nf['id']}` (`{nf['target']}`)")
+            lines.append("")
+        text = "\n".join(lines)
+        if getattr(args, "output", None):
+            out_p = Path(args.output).resolve()
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(text + "\n", encoding="utf-8")
+            print(f"[+] Baseline trend report saved: file://{out_p}")
+        else:
+            print(text)
+    return 0
+
+
 def _cmd_diff(args: argparse.Namespace) -> int:
     base = _load_snapshot_dir(Path(args.baseline))
     curr = _load_snapshot_dir(Path(args.current))
@@ -1130,6 +1197,22 @@ def build_parser() -> argparse.ArgumentParser:
     df.add_argument("current")
     df.add_argument("--format", default="json", choices=["json", "text"])
     df.set_defaults(func=_cmd_diff)
+
+    bl_p = sub.add_parser("baseline")
+    bl_sub = bl_p.add_subparsers(dest="baseline_cmd", required=True)
+    bl_rec = bl_sub.add_parser("record")
+    bl_rec.add_argument("case")
+    bl_rec.add_argument("--db", required=True, help="Longitudinal SQLite database path")
+    bl_rec.add_argument("--allowlist")
+    bl_rec.add_argument("--ioc-feed")
+    bl_rec.add_argument("--timestamp")
+    bl_rec.set_defaults(func=_cmd_baseline_record)
+    bl_rep = bl_sub.add_parser("report")
+    bl_rep.add_argument("--db", required=True)
+    bl_rep.add_argument("--host")
+    bl_rep.add_argument("--format", default="markdown", choices=["markdown", "text", "json"])
+    bl_rep.add_argument("--output")
+    bl_rep.set_defaults(func=_cmd_baseline_report)
 
     rp = sub.add_parser("replay")
     rp.add_argument("case")

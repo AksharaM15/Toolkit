@@ -65,6 +65,22 @@ class EvidenceStore:
                     reasons_json TEXT NOT NULL,
                     details_json TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS baseline_collections (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    case_id TEXT NOT NULL,
+                    hostname TEXT NOT NULL,
+                    boot_id TEXT,
+                    collected_at_utc TEXT NOT NULL,
+                    overall_verdict TEXT NOT NULL,
+                    overall_risk_score INTEGER NOT NULL,
+                    processes_count INTEGER NOT NULL,
+                    sockets_count INTEGER NOT NULL,
+                    persistence_count INTEGER NOT NULL,
+                    findings_count INTEGER NOT NULL,
+                    snapshot_json TEXT NOT NULL,
+                    findings_summary_json TEXT NOT NULL
+                );
                 """
             )
 
@@ -250,6 +266,126 @@ class EvidenceStore:
             item["details"] = json.loads(item.pop("details_json"))
             out.append(item)
         return out
+
+    def record_collection_snapshot(
+        self,
+        case_id: str,
+        snapshot: dict[str, Any],
+        report: dict[str, Any],
+        collected_at_utc: str | None = None,
+    ) -> int:
+        """Record a normalized host collection run for longitudinal multi-collection trend comparison."""
+        host = report.get("host_info") or {}
+        ts = str(collected_at_utc or host.get("collected_at_utc") or "")
+        if not ts:
+            for item in report.get("timeline") or []:
+                if item.get("timestamp_utc"):
+                    ts = str(item["timestamp_utc"])
+                    break
+        hostname = str(host.get("hostname") or "unknown")
+        boot_id = str(host.get("boot_id") or "")
+        ranked = report.get("ranked_findings") or report.get("findings") or []
+        f_summary = [
+            {
+                "id": str(f.get("id") or f.get("type") or "FINDING"),
+                "severity": str(f.get("severity") or "MEDIUM").upper(),
+                "target": str(f.get("display_path") or f.get("path") or f.get("artifact_path") or ""),
+            }
+            for f in ranked
+        ]
+        pers_count = len((snapshot.get("persistence") or {}).get("items", []))
+        proc_count = len(snapshot.get("processes") or report.get("processes") or [])
+        sock_count = len(snapshot.get("sockets") or [])
+
+        with self.conn:
+            cur = self.conn.execute(
+                """
+                INSERT INTO baseline_collections (
+                    case_id, hostname, boot_id, collected_at_utc, overall_verdict,
+                    overall_risk_score, processes_count, sockets_count,
+                    persistence_count, findings_count, snapshot_json, findings_summary_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    case_id,
+                    hostname,
+                    boot_id,
+                    ts,
+                    str(report.get("overall_verdict") or "CLEAN / LOW RISK"),
+                    int(report.get("overall_risk_score") or 0),
+                    proc_count,
+                    sock_count,
+                    pers_count,
+                    len(f_summary),
+                    json.dumps(snapshot, sort_keys=True, ensure_ascii=False),
+                    json.dumps(f_summary, sort_keys=True, ensure_ascii=False),
+                ),
+            )
+            return int(cur.lastrowid or 0)
+
+    def generate_baseline_trend_report(self, hostname: str | None = None) -> dict[str, Any]:
+        """Compare sequential collections stored in SQLite, flagging pre-existing compromises."""
+        from analysis.diff import diff_snapshots
+
+        if hostname:
+            cur = self.conn.execute(
+                "SELECT * FROM baseline_collections WHERE hostname = ? ORDER BY id ASC",
+                (hostname,),
+            )
+        else:
+            cur = self.conn.execute("SELECT * FROM baseline_collections ORDER BY id ASC")
+        rows = [dict(r) for r in cur.fetchall()]
+        runs: list[dict[str, Any]] = []
+        transitions: list[dict[str, Any]] = []
+
+        for idx, row in enumerate(rows, start=1):
+            f_list = json.loads(row["findings_summary_json"])
+            runs.append({
+                "run_index": idx,
+                "collection_id": row["id"],
+                "case_id": row["case_id"],
+                "hostname": row["hostname"],
+                "collected_at_utc": row["collected_at_utc"],
+                "overall_verdict": row["overall_verdict"],
+                "overall_risk_score": row["overall_risk_score"],
+                "processes_count": row["processes_count"],
+                "sockets_count": row["sockets_count"],
+                "persistence_count": row["persistence_count"],
+                "findings_count": row["findings_count"],
+                "findings": f_list,
+            })
+
+        for i in range(1, len(rows)):
+            prev_snap = json.loads(rows[i - 1]["snapshot_json"])
+            curr_snap = json.loads(rows[i]["snapshot_json"])
+            delta = diff_snapshots(prev_snap, curr_snap)
+            prev_keys = {(f["id"], f["target"]) for f in runs[i - 1]["findings"]}
+            curr_keys = {(f["id"], f["target"]) for f in runs[i]["findings"]}
+            transitions.append({
+                "from_case": runs[i - 1]["case_id"],
+                "to_case": runs[i]["case_id"],
+                "risk_score_delta": runs[i]["overall_risk_score"] - runs[i - 1]["overall_risk_score"],
+                "diff_summary": delta["summary"],
+                "diff_details": delta,
+                "new_findings": [{"id": k[0], "target": k[1]} for k in sorted(curr_keys - prev_keys)],
+                "resolved_findings": [{"id": k[0], "target": k[1]} for k in sorted(prev_keys - curr_keys)],
+            })
+
+        pre_existing_suspicious = False
+        pre_existing_items: list[dict[str, Any]] = []
+        if runs:
+            high_r1 = [f for f in runs[0]["findings"] if f["severity"] in ("CRITICAL", "HIGH")]
+            if runs[0]["overall_risk_score"] >= 65 or high_r1:
+                pre_existing_suspicious = True
+                pre_existing_items = high_r1
+
+        return {
+            "collections_count": len(runs),
+            "pre_existing_compromise_in_baseline": pre_existing_suspicious,
+            "pre_existing_baseline_findings": pre_existing_items,
+            "runs": runs,
+            "transitions": transitions,
+        }
 
     def close(self) -> None:
         self.conn.close()
