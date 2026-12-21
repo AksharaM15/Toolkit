@@ -6,6 +6,8 @@ import re
 from typing import Any
 
 MITRE_TECHNIQUES: dict[str, dict[str, str]] = {
+    "T1071": {"name": "Application Layer Protocol", "tactic": "Command and Control"},
+    "T1204": {"name": "User Execution", "tactic": "Execution"},
     "T1136.001": {"name": "Create Account: Local Account", "tactic": "Persistence"},
     "T1110.001": {"name": "Brute Force: Password Guessing", "tactic": "Credential Access"},
     "T1078": {"name": "Valid Accounts", "tactic": "Initial Access"},
@@ -101,6 +103,7 @@ def reconstruct_attack(
     crossview = extra.get("crossview", [])
     sockets = extra.get("sockets", [])
     log_items = extra.get("log_items", [])
+    auth_events = extra.get("auth_events", [])
 
     susp_procs = sorted(
         (
@@ -125,9 +128,14 @@ def reconstruct_attack(
     stages: list[dict[str, Any]] = []
     causal_links: list[dict[str, str]] = []
 
-    # Stage 1: Initial Access / Web Shell / Forced SSH
+    # Stage 1: Initial Access / Auth Failures & Login / Web Shell / Forced SSH
     webshells = [s for s in stealth_items if s.get("category") == "webshell"]
     ssh_forced = [p for p in pers_items if p.get("forced_command")]
+    auth_alerts = [
+        f for f in ranked_findings
+        if str(f.get("id", "")) in ("HOST-LOGIN-AFTER-FAILURES", "HOST-BRUTE-FORCE")
+    ]
+    accepted_auth = [e for e in auth_events if "Accepted " in str(e.get("line", ""))]
     service_parents = {"nginx", "apache2", "httpd", "php-fpm", "sshd", "cron"}
     anomalous_spawns = []
     for p in susp_procs:
@@ -140,18 +148,37 @@ def reconstruct_attack(
                 "to": f"{p.get('exe_path') or p.get('comm')} (pid={p.get('pid')})",
             })
 
-    if webshells or ssh_forced or anomalous_spawns:
-        artifacts = [str(w.get("path")) for w in webshells] + [str(s.get("path")) for s in ssh_forced]
+    if webshells or ssh_forced or anomalous_spawns or auth_alerts or accepted_auth:
+        artifacts = (
+            [str(w.get("path")) for w in webshells]
+            + [str(s.get("path")) for s in ssh_forced]
+            + [str(a.get("title") or a.get("path")) for a in auth_alerts]
+        )
+        if accepted_auth and not auth_alerts:
+            artifacts.append(str(accepted_auth[-1].get("line", ""))[:90])
         artifacts += [f"parent={par.get('comm')}->pid={ch.get('pid')}" for par, ch in anomalous_spawns]
+        auth_ts = (
+            str(accepted_auth[-1].get("timestamp_utc")) if accepted_auth
+            else (str(auth_events[0].get("timestamp_utc")) if auth_events else "")
+        )
+        ts_val = (
+            proc_ts.get(str(anomalous_spawns[0][1]["pid"])) if anomalous_spawns
+            else (auth_ts or (timeline[0].get("timestamp_utc") if timeline else ""))
+        )
         stages.append({
             "stage_order": 1,
             "tactic": "Initial Access",
-            "title": "Service Entry / Web Shell / Forced SSH Trigger",
-            "timestamp_utc": proc_ts.get(str(anomalous_spawns[0][1]["pid"])) if anomalous_spawns else (timeline[0].get("timestamp_utc") if timeline else ""),
-            "actor": anomalous_spawns[0][0].get("comm") if anomalous_spawns else ("web/ssh" if (webshells or ssh_forced) else "unknown"),
+            "title": "Authentication Compromise / Service Entry / Forced SSH",
+            "timestamp_utc": ts_val,
+            "actor": anomalous_spawns[0][0].get("comm") if anomalous_spawns else ("auth/ssh" if (auth_alerts or accepted_auth or ssh_forced) else "web"),
             "artifacts": artifacts[:5],
-            "mitre_techniques": sorted({t for t in (["T1505.003"] if webshells else []) + (["T1098.004"] if ssh_forced else []) + (["T1059.004"] if anomalous_spawns else [])}),
-            "evidence_summary": f"{len(webshells)} webshell(s), {len(ssh_forced)} forced SSH key(s), {len(anomalous_spawns)} unexpected service child spawn(s).",
+            "mitre_techniques": sorted({
+                t for t in (["T1505.003"] if webshells else [])
+                + (["T1098.004"] if ssh_forced else [])
+                + (["T1059.004"] if anomalous_spawns else [])
+                + (["T1110.001", "T1078"] if (auth_alerts or accepted_auth) else [])
+            }),
+            "evidence_summary": f"{len(auth_alerts)} auth alert(s), {len(accepted_auth)} login event(s), {len(webshells)} webshell(s), {len(ssh_forced)} forced SSH key(s), {len(anomalous_spawns)} unexpected service spawn(s).",
         })
 
     # Rank recovered_artifact_path and deleted/memfd/tmp binaries ahead of generic RWX mappings

@@ -8,6 +8,7 @@ import tarfile
 from pathlib import Path
 from typing import Any
 
+from .ioc_matcher import _extract_ips, is_ip_ignored, match_case_iocs
 from .reconstruct import assess_tampering, build_mitre_matrix, extract_technique_ids, reconstruct_attack
 
 _SEVERITY_WEIGHT = {"CRITICAL": 42, "HIGH": 32, "MEDIUM": 20, "LOW": 10, "INFO": 4}
@@ -42,6 +43,7 @@ def _read_case_artifacts(case_path: Path) -> dict[str, Any]:
         "impact_ledger": [],
         "persistence_items": [],
         "log_items": [],
+        "auth_events": [],
         "stealth_items": [],
         "host_info": {},
     }
@@ -81,7 +83,9 @@ def _read_case_artifacts(case_path: Path) -> dict[str, Any]:
                 pass
         elif rel == "logs/logs_and_files.json":
             try:
-                out["log_items"].extend(json.loads(text).get("logs", []))
+                ldata = json.loads(text)
+                out["log_items"].extend(ldata.get("logs", []))
+                out["auth_events"].extend(ldata.get("auth_events", []))
             except json.JSONDecodeError:
                 pass
         elif rel == "stealth/stealth.json":
@@ -320,13 +324,25 @@ def enrich_and_rank_report(
     report: dict[str, Any],
     case_path: str | Path,
     allowlist_path: str | Path | None = None,
+    ioc_feed_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Attach attack chains, stealth items, Top-5 risk scores, and allowlist stats to a replay report."""
+    """Attach attack chains, stealth/IOC hits, Top-5 risk scores, and allowlist stats to a replay report."""
     cpath = Path(case_path)
     extra = _read_case_artifacts(cpath)
     allow = load_allowlist(allowlist_path)
     processes = report.get("processes", [])
     raw_findings = list(report.get("findings", []))
+
+    ioc_summary: dict[str, Any] = {}
+    if ioc_feed_path and Path(ioc_feed_path).is_file():
+        ioc_res = match_case_iocs(cpath, ioc_feed_path, ignored_ips=allow["ignored_ips"])
+        raw_findings.extend(ioc_res["matches"])
+        ioc_summary = {
+            "feed_count": ioc_res["feed_count"],
+            "extracted": ioc_res["extracted"],
+            "matched_count": len(ioc_res["matches"]),
+            "muted_ips": ioc_res["muted_ips"],
+        }
 
     _stealth_tags = {
         "shell_history": ["attack.defense_evasion", "attack.t1562.003"],
@@ -362,7 +378,8 @@ def enrich_and_rank_report(
 
     combined = chains + raw_findings
     ranked: list[dict[str, Any]] = []
-    muted_count = 0
+    muted_count = len(ioc_summary.get("muted_ips", []))
+    muted_by_ip = len(ioc_summary.get("muted_ips", []))
 
     for item in combined:
         fid = str(item.get("id") or item.get("type") or "FINDING")
@@ -383,6 +400,15 @@ def enrich_and_rank_report(
         ):
             muted_count += 1
             continue
+        if allow["ignored_ips"]:
+            cand_ips = set()
+            if item.get("ip"):
+                cand_ips.add(str(item["ip"]))
+            cand_ips.update(_extract_ips(f"{item.get('title', '')} {path_val} {json.dumps(item.get('details') or {})}"))
+            if cand_ips and all(is_ip_ignored(ip, allow["ignored_ips"]) for ip in cand_ips):
+                muted_count += 1
+                muted_by_ip += 1
+                continue
 
         tags = sorted(set(item.get("tags") or []) | set(_lead_tags.get(str(item.get("type", "")), [])))
         parent_proc = proc_by_pid.get(proc.get("ppid")) if proc else None
@@ -448,6 +474,8 @@ def enrich_and_rank_report(
         "overall_risk_score": overall_score,
         "overall_verdict": verdict,
         "muted_by_allowlist": muted_count,
+        "muted_ips_count": muted_by_ip,
+        "ioc_summary": ioc_summary,
         "attack_chains": chains,
         "ranked_findings": ranked,
         "top_5": ranked[:5],

@@ -23,7 +23,8 @@ if str(REPO_ROOT) not in sys.path:
 
 from analysis.derive import derive_host_records  # noqa: E402
 from analysis.diff import diff_snapshots  # noqa: E402
-from analysis.risk_and_chains import enrich_and_rank_report  # noqa: E402
+from analysis.ioc_matcher import extract_case_iocs, match_case_iocs  # noqa: E402
+from analysis.risk_and_chains import enrich_and_rank_report, load_allowlist  # noqa: E402
 from collectors import (  # noqa: E402
     collect_logs_and_files,
     collect_packages,
@@ -641,7 +642,12 @@ def _load_replay(args: argparse.Namespace) -> dict[str, Any]:
         public_key_path=pub,
     )
     allow_path = getattr(args, "allowlist", None) or (DEFAULT_ALLOWLIST if DEFAULT_ALLOWLIST.is_file() else None)
-    return enrich_and_rank_report(raw, src, allow_path)
+    return enrich_and_rank_report(
+        raw,
+        src,
+        allow_path,
+        ioc_feed_path=getattr(args, "ioc_feed", None),
+    )
 
 
 def _print_styled_lines(lines: list[str]) -> None:
@@ -713,6 +719,21 @@ def _cmd_reconstruct(args: argparse.Namespace) -> int:
         for row in mitre:
             lines.append(f"  [{row['max_severity']}] {row['technique_id']:<10} {row['tactic']:<20} {row['name']} ({', '.join(row['sources'])})")
     _print_styled_lines(lines)
+    return 0
+
+
+def _cmd_ioc_extract(args: argparse.Namespace) -> int:
+    src = _resolve_case_source(Path(args.case))
+    print(json.dumps(extract_case_iocs(src), indent=2, sort_keys=True))
+    return 0
+
+
+def _cmd_ioc_match(args: argparse.Namespace) -> int:
+    src = _resolve_case_source(Path(args.case))
+    allow_path = getattr(args, "allowlist", None) or (DEFAULT_ALLOWLIST if DEFAULT_ALLOWLIST.is_file() else None)
+    allow = load_allowlist(allow_path)
+    res = match_case_iocs(src, args.feed, ignored_ips=allow["ignored_ips"])
+    print(json.dumps(res, indent=2, sort_keys=True))
     return 0
 
 
@@ -1028,14 +1049,27 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("case")
         sp.add_argument("--public-key")
         sp.add_argument("--allowlist")
+        sp.add_argument("--ioc-feed", help="Optional MISP JSON or abuse.ch CSV/JSON IOC feed")
         sp.set_defaults(func=fn)
 
     rc_sp = sub.add_parser("reconstruct")
     rc_sp.add_argument("case")
     rc_sp.add_argument("--public-key")
     rc_sp.add_argument("--allowlist")
+    rc_sp.add_argument("--ioc-feed", help="Optional MISP JSON or abuse.ch CSV/JSON IOC feed")
     rc_sp.add_argument("--json", action="store_true")
     rc_sp.set_defaults(func=_cmd_reconstruct)
+
+    ioc_p = sub.add_parser("ioc")
+    ioc_sub = ioc_p.add_subparsers(dest="ioc_cmd", required=True)
+    ioc_ext = ioc_sub.add_parser("extract")
+    ioc_ext.add_argument("case")
+    ioc_ext.set_defaults(func=_cmd_ioc_extract)
+    ioc_m = ioc_sub.add_parser("match")
+    ioc_m.add_argument("case")
+    ioc_m.add_argument("--feed", required=True, help="MISP JSON or abuse.ch CSV/JSON feed path")
+    ioc_m.add_argument("--allowlist")
+    ioc_m.set_defaults(func=_cmd_ioc_match)
 
     df = sub.add_parser("diff")
     df.add_argument("baseline")
