@@ -671,6 +671,8 @@ def run_area6_journald_timeline(work: Path, area1_case: Path) -> dict[str, Any]:
     rc_gap, out_gap, _ = run_cmd(CLI + ["timeline", str(case_tl), "--journal", str(tampered_journal), "--gaps", "--json"])
     (area / "timeline_clean.json").write_text(out_clean, encoding="utf-8")
     (area / "timeline_gapped.json").write_text(out_gap, encoding="utf-8")
+    report_html = area / "timeline_gap_report.html"
+    run_cmd(CLI + ["report", str(case_tl), "--format", "html", "--output", str(report_html)])
 
     clean_j = json.loads(out_clean)
     gap_j = json.loads(out_gap)
@@ -691,10 +693,106 @@ def run_area6_journald_timeline(work: Path, area1_case: Path) -> dict[str, Any]:
     }
 
 
+def render_evaluation_markdown(s: dict[str, Any]) -> str:
+    env = s["environment"]
+    a1 = s["area1_attack_reconstruction"]
+    a2 = s["area2_ioc_detection"]
+    a3 = s["area3_tamper_detection"]
+    a4 = s["area4_attack_and_sigma"]
+    a5 = s["area5_historical_baselining"]
+    a6 = s["area6_forensic_timeline"]
+
+    stage_lines = "\n".join(
+        f"- **Stage {st['stage_order']} ({st['tactic']}):** `{st.get('timestamp_utc') or 'observed'}` — {st['title']} ({st['evidence_summary']})"
+        for st in a1["stages"]
+    )
+    tamper_rows = []
+    for t in a3["tests"]:
+        errs = "; ".join(t["verify_json"].get("custody_errors") or []) or "None"
+        tamper_rows.append(
+            f"| `{t['test']}` | `{t['tampered_custody_sha256'][:16]}...` | `{t['verify_rc']}` | "
+            f"`{t['verify_json'].get('custody_valid')}` | {errs} |"
+        )
+    run_lines = "\n".join(
+        f"- `{r['case_id']}` (`{r['collected_at_utc']}`): **{r['overall_verdict']}** "
+        f"({r['overall_risk_score']}/100) — procs={r['processes_count']}, sockets={r['sockets_count']}, "
+        f"persistence={r['persistence_count']}, findings={r['findings_count']}"
+        for r in a5["trend_report"]["runs"]
+    )
+    gap_types = {}
+    for g in a6["detected_gaps"]:
+        gt = g["gap_type"]
+        gap_types[gt] = gap_types.get(gt, 0) + 1
+    gap_summary = ", ".join(f"`{k}` ({v})" for k, v in sorted(gap_types.items()))
+    prov_summary = ", ".join(f"`{k}`: {v}" for k, v in sorted(a6["provenance_breakdown"].items()))
+    unsup_lines = ", ".join(f"`{u['file']}` ({u['reason']})" for u in a4["sigma_summary"]["unsupported_list"]) or "None"
+
+    return f"""# End-to-End Evaluation Baseline Report (`toolkit`)
+
+Reproducible validation run covering all six evaluation tracks via [`lab/run_evaluation.py`](../lab/run_evaluation.py).
+
+## Environment & Reproduction
+
+- **Host / Kernel:** `{env['uname']}`
+- **Python runtime:** `{env['python']}`
+- **Git commit:** `{env['git_head']}`
+- **Static collector SHA-256:** `{env['collector_static_sha256']}`
+
+```bash
+./install.sh
+python3 lab/run_evaluation.py
+# Or reuse cached external feeds:
+python3 lab/run_evaluation.py --offline
+```
+
+## 1. Attack Reconstruction (`ubuntu:24.04` Isolated Container)
+
+- **Bundle SHA-256:** `bundle.tar` `{a1['input_sha256']['bundle.tar']}` | `manifest.json` `{a1['input_sha256']['manifest.json']}`
+- **Original VM File SHA-256:** `auth.log` `{a1['input_sha256']['auth.log']}`, `authorized_keys` `{a1['input_sha256']['authorized_keys']}`, `sys-telemetry` `{a1['input_sha256']['cron_sys-telemetry']}`, `telemetry-agent.service` `{a1['input_sha256']['telemetry-agent.service']}`
+- **Verdict:** **{a1['overall_verdict']} ({a1['overall_risk_score']}/100)** | Causal links: `{len(a1['causal_links'])}` | ATT&CK IDs: `{len(a1['mitre_techniques'])}`
+{stage_lines}
+
+## 2. IOC Extraction, `abuse.ch` / MISP Matching & `ignored_ips`
+
+- **Feed SHA-256:** `feodo_ipblocklist.csv` `{a2['feed_sha256']['feodo_ipblocklist.csv']}`, `misp_event.json` `{a2['feed_sha256']['misp_event.json']}`
+- **Extracted IOCs:** `{a2['extracted_iocs_summary']}`
+- **Unfiltered Feodo & MISP match (`{a2['tested_live_feodo_ip']}`):** Feodo matched `{len(a2['feodo_match_unfiltered']['matches'])}`, MISP matched `{len(a2['misp_match_unfiltered']['matches'])}`
+- **After `ignored_ips` allowlist:** matched `{len(a2['feodo_match_with_ignored_ips']['matches'])}`, muted `{len(a2['feodo_match_with_ignored_ips']['muted_ips'])}`
+
+## 3. Custody Tamper Verification Suite
+
+- **Original `custody.jsonl` SHA-256:** `{a3['original_custody_sha256']}` (`{a3['original_record_count']}` records) | `custody.sig`: `{a3['original_custody_sig_sha256']}`
+
+| Test Case | `custody.jsonl` SHA-256 | Exit | `custody_valid` | Details |
+| :--- | :--- | :--- | :--- | :--- |
+{chr(10).join(tamper_rows)}
+
+## 4. MITRE ATT&CK STIX & 20 Unmodified Community Sigma Rules
+
+- **Official `enterprise-attack.json` SHA-256:** `{a4['stix_sha256']}` -> `{a4['stix_summary']['techniques_loaded']}` techniques loaded (`{a4['stix_summary']['linux_techniques_count']}` Linux, `{a4['stix_summary']['tactics_count']}` tactics)
+- **SigmaHQ 20-rule run (`events` SHA-256 `{a4['events_sha256']}`):** total=`{a4['sigma_summary']['total_rules']}`, evaluated=`{a4['sigma_summary']['supported_loaded']}`, detections=`{a4['sigma_summary']['findings_count']}` ({', '.join(a4['sigma_summary']['findings_rules'])}), unsupported=`{a4['sigma_summary']['unsupported_count']}` ({unsup_lines})
+
+## 5. Longitudinal Host Baselining (`baseline_3runs.db`)
+
+- **SQLite DB SHA-256:** `{a5['sqlite_db_sha256']}` (`{a5['sqlite_row_count']}` rows)
+{run_lines}
+- **Dirty initial baseline (`baseline_dirty_initial.db`):** `pre_existing_compromise_in_baseline = {a5['dirty_initial_report']['pre_existing_compromise_in_baseline']}` (`{len(a5['dirty_initial_report']['pre_existing_baseline_findings'])}` Run #1 alerts)
+
+## 6. Forensic Timeline, `journald` Provenance & Gap Analysis
+
+- **Raw `journalctl -n 120 -o json` SHA-256:** `{a6['raw_journal_sha256']}` (`{a6['raw_journal_records']}` records)
+- **Tampered journal clone SHA-256:** `{a6['tampered_journal_sha256']}`
+- **Clean host baseline gaps:** `{a6['clean_run_gaps_count']}`
+- **Provenance breakdown (tampered run):** {prov_summary}
+- **Detected gaps:** {gap_summary}
+"""
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Run reproducible 6-area evaluation suite")
     ap.add_argument("--work-dir", default="/tmp/toolkit-eval", help="Output folder for generated eval bundles & logs")
     ap.add_argument("--offline", action="store_true", help="Reuse cached downloads instead of network fetch")
+    ap.add_argument("--write-docs-report", action="store_true", help="Also refresh docs/evaluation-report.md in repo")
     args = ap.parse_args()
 
     if not COLLECTOR_BIN.is_file():
@@ -757,7 +855,12 @@ def main() -> int:
     }
     summary_path = work / "eval_summary.json"
     summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    print(f"[+] Evaluation complete. Full JSON results written to {summary_path}")
+    md_text = render_evaluation_markdown(summary)
+    report_path = work / "evaluation_report.md"
+    report_path.write_text(md_text, encoding="utf-8")
+    if args.write_docs_report:
+        (REPO_ROOT / "docs" / "evaluation-report.md").write_text(md_text, encoding="utf-8")
+    print(f"[+] Evaluation complete. JSON: {summary_path} | Report: {report_path}")
     return 0
 
 
