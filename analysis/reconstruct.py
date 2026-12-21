@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import re
+from pathlib import Path
 from typing import Any
 
 MITRE_TECHNIQUES: dict[str, dict[str, str]] = {
@@ -36,6 +38,50 @@ MITRE_TECHNIQUES: dict[str, dict[str, str]] = {
 
 _TECH_RE = re.compile(r"attack\.(t[0-9]{4}(?:\.[0-9]{3})?)", re.IGNORECASE)
 _SEV_ORDER = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1, "INFO": 0}
+
+
+def load_attack_stix(stix_path: str | Path) -> dict[str, Any]:
+    """Ingest official MITRE ATT&CK STIX 2.1 JSON (enterprise-attack.json) into MITRE_TECHNIQUES."""
+    data = json.loads(Path(stix_path).read_text(encoding="utf-8"))
+    objects = data.get("objects") or []
+    loaded_total = 0
+    linux_count = 0
+    tactics: set[str] = set()
+    for obj in objects:
+        if obj.get("type") != "attack-pattern" or obj.get("revoked") or obj.get("x_mitre_deprecated"):
+            continue
+        ext_id = None
+        for ref in obj.get("external_references") or []:
+            if ref.get("source_name") == "mitre-attack" and ref.get("external_id"):
+                ext_id = str(ref["external_id"]).upper()
+                break
+        if not ext_id:
+            continue
+        phases = [
+            p.get("phase_name", "").replace("-", " ").title()
+            for p in obj.get("kill_chain_phases") or []
+            if p.get("kill_chain_name") == "mitre-attack"
+        ]
+        tactic_str = phases[0] if phases else "Unknown"
+        tactics.update(phases)
+        platforms = obj.get("x_mitre_platforms") or []
+        is_linux = "Linux" in platforms
+        if is_linux:
+            linux_count += 1
+        MITRE_TECHNIQUES[ext_id] = {
+            "name": str(obj.get("name") or ext_id),
+            "tactic": tactic_str,
+            "stix_id": str(obj.get("id") or ""),
+            "platforms": platforms,
+        }
+        loaded_total += 1
+    return {
+        "stix_bundle_id": data.get("id"),
+        "techniques_loaded": loaded_total,
+        "linux_techniques_count": linux_count,
+        "tactics_count": len(tactics),
+        "tactics": sorted(tactics),
+    }
 
 
 def extract_technique_ids(tags: list[str] | None) -> list[str]:

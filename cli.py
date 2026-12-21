@@ -31,7 +31,13 @@ from collectors import (  # noqa: E402
     collect_persistence,
     collect_stealth_indicators,
 )
+from analysis.reconstruct import load_attack_stix  # noqa: E402
 from detection.replay import DEFAULT_SIGMA_RULES, DEFAULT_YARA_RULES, ReplayError, replay_case  # noqa: E402
+from detection.sigma_engine import (  # noqa: E402
+    SUPPORTED_SIGMA_FEATURES,
+    UNSUPPORTED_SIGMA_FEATURES,
+    evaluate_community_rules,
+)
 from evidence import (  # noqa: E402
     append_custody_event_jsonl,
     build_deterministic_tar,
@@ -635,6 +641,8 @@ def _load_replay(args: argparse.Namespace) -> dict[str, Any]:
     case_path = Path(args.case)
     src = _resolve_case_source(case_path)
     pub = _resolve_public_key(case_path, getattr(args, "public_key", None))
+    if getattr(args, "attack_stix", None):
+        load_attack_stix(args.attack_stix)
     raw = replay_case(
         src,
         sigma_rule_dir=getattr(args, "sigma_rules", None),
@@ -675,6 +683,36 @@ def _cmd_triage(args: argparse.Namespace) -> int:
 def _cmd_findings(args: argparse.Namespace) -> int:
     report = _load_replay(args)
     _print_styled_lines(findings_view.render(report))
+    return 0
+
+
+def _cmd_sigma_features(_args: argparse.Namespace) -> int:
+    print(json.dumps({
+        "supported_features": SUPPORTED_SIGMA_FEATURES,
+        "unsupported_features": UNSUPPORTED_SIGMA_FEATURES,
+    }, indent=2))
+    return 0
+
+
+def _cmd_sigma_test(args: argparse.Namespace) -> int:
+    events: list[dict[str, Any]] = []
+    if args.case:
+        src = _resolve_case_source(Path(args.case))
+        rep = replay_case(src)
+        events = list(rep.get("processes", []))
+        for t in rep.get("timeline", []):
+            events.append(t)
+    elif args.events:
+        raw = Path(args.events).read_text(encoding="utf-8")
+        events = [json.loads(ln) for ln in raw.splitlines() if ln.strip()]
+    res = evaluate_community_rules(events, args.rules)
+    print(json.dumps(res, indent=2, sort_keys=True))
+    return 0
+
+
+def _cmd_attack_load_stix(args: argparse.Namespace) -> int:
+    summary = load_attack_stix(args.stix_path)
+    print(json.dumps(summary, indent=2, sort_keys=True))
     return 0
 
 
@@ -1057,8 +1095,24 @@ def build_parser() -> argparse.ArgumentParser:
     rc_sp.add_argument("--public-key")
     rc_sp.add_argument("--allowlist")
     rc_sp.add_argument("--ioc-feed", help="Optional MISP JSON or abuse.ch CSV/JSON IOC feed")
+    rc_sp.add_argument("--attack-stix", help="Optional MITRE ATT&CK STIX enterprise-attack.json path")
     rc_sp.add_argument("--json", action="store_true")
     rc_sp.set_defaults(func=_cmd_reconstruct)
+
+    sig_p = sub.add_parser("sigma")
+    sig_sub = sig_p.add_subparsers(dest="sigma_cmd", required=True)
+    sig_sub.add_parser("features").set_defaults(func=_cmd_sigma_features)
+    sig_t = sig_sub.add_parser("run")
+    sig_t.add_argument("--rules", required=True, help="Directory of Sigma YAML/JSON rules")
+    sig_t.add_argument("--case", help="Optional collected case to scan")
+    sig_t.add_argument("--events", help="Optional JSONL event file to scan")
+    sig_t.set_defaults(func=_cmd_sigma_test)
+
+    atk_p = sub.add_parser("attack")
+    atk_sub = atk_p.add_subparsers(dest="attack_cmd", required=True)
+    atk_stix = atk_sub.add_parser("load-stix")
+    atk_stix.add_argument("stix_path", help="Path to enterprise-attack.json STIX bundle")
+    atk_stix.set_defaults(func=_cmd_attack_load_stix)
 
     ioc_p = sub.add_parser("ioc")
     ioc_sub = ioc_p.add_subparsers(dest="ioc_cmd", required=True)
