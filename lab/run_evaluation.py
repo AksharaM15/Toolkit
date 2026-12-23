@@ -217,8 +217,12 @@ def run_area1_attack_reconstruction(work: Path, priv_key: Path, pub_key: Path) -
 
     setup_script = """
 set -e
-mkdir -p /var/log /etc/cron.d /etc/systemd/system /root/.ssh
+mkdir -p /var/log/audit /etc/cron.d /etc/systemd/system /root/.ssh
 chmod 700 /root/.ssh
+cat > /var/log/audit/audit.log <<'EOF'
+type=SYSCALL msg=audit(1766335880.250:91): arch=c000003e syscall=59 success=yes exit=0 uid=0 comm="sh" exe="/usr/bin/sh" key="eval-exec"
+type=EXECVE msg=audit(1766335880.250:91): argc=3 a0="sh" a1="-c" a2=2F746D702F2E63616368655F757064
+EOF
 cat > /var/log/auth.log <<'EOF'
 2026-12-21T16:50:01Z vm-target sshd[1001]: Failed password for invalid user admin from 198.51.100.77 port 51001 ssh2
 2026-12-21T16:50:04Z vm-target sshd[1002]: Failed password for invalid user admin from 198.51.100.77 port 51002 ssh2
@@ -522,6 +526,7 @@ def run_area4_attack_and_sigma(work: Path, downloads: Path, area1_case: Path, of
         {"path": "/etc/ld.so.preload", "command_line": "LD_PRELOAD=/tmp/hook.so /usr/bin/id"},
         {"command_line": "chmod +s /tmp/.cache_upd", "TargetFilename": "/tmp/.cache_upd"},
         {"command_line": "awk 'BEGIN {system(\"/bin/sh\")}'", "exe_path": "/usr/bin/awk"},
+        {"remote_addr": "198.51.100.77", "remote_port": 4444, "local_port": 51822, "exe_path": "/tmp/.cache_upd"},
     ]
     events_path.write_text("\n".join(json.dumps(e) for e in sample_events) + "\n", encoding="utf-8")
 
