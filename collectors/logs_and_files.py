@@ -49,12 +49,22 @@ def parse_auditd_lines(text: str, path: str = "/var/log/audit/audit.log") -> lis
         kv = dict((k, v1 if v1 != "" else v2) for k, v1, v2 in _AUDIT_KV_RE.findall(line))
         if ev_type != "EXECVE" and entry["event_type"] == "PATH":
             entry["event_type"] = ev_type
-        for field_src, field_dst in (("exe", "exe_path"), ("comm", "comm"), ("key", "audit_key"), ("uid", "uid"), ("auid", "auid")):
+        for field_src, field_dst in (
+            ("exe", "exe_path"),
+            ("comm", "comm"),
+            ("key", "audit_key"),
+            ("uid", "uid"),
+            ("auid", "auid"),
+            ("pid", "pid"),
+            ("ppid", "ppid"),
+        ):
             if field_src in kv and field_dst not in entry:
                 val: Any = kv[field_src]
-                if field_src in ("uid", "auid") and str(val).isdigit():
+                if field_src in ("uid", "auid", "pid", "ppid") and str(val).isdigit():
                     val = int(val)
                 entry[field_dst] = val
+                if field_src == "key":
+                    entry["key"] = str(val)
         if ev_type == "EXECVE":
             argv = [
                 _decode_audit_arg(kv[k])

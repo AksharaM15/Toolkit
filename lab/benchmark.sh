@@ -194,9 +194,9 @@ print(f"  Live baseline diff : {'PASS' if dynamic_checks['live_diff_detected_new
 print(f"  Live reconstruction: {dynamic_checks['live_attack_stages']} stages | {dynamic_checks['live_mitre_techniques']} MITRE ATT&CK techniques | {dynamic_checks['live_timeline_events']} timeline events")
 print(f"  Tamper detection   : untouched={'PASS' if dynamic_checks['untouched_verify_pass'] else 'FAIL'} | tar_flip={'CAUGHT' if dynamic_checks['tar_mutation_detected'] else 'MISS'} | custody_edit={'CAUGHT' if dynamic_checks['custody_mutation_detected'] else 'MISS'} | sig_flip={'CAUGHT' if dynamic_checks['signature_mutation_detected'] else 'MISS'}")
 print("")
-print("4. Fixture Regression Score (Clean + L1-L3 Ground Truth)")
+print("4. Synthetic Fixture Regression (Checked-In Clean + L1-L3 Fixtures Only)")
 print("------------------------------------------------------------------------")
-print(f"  Cases scored : {bs['scored_cases']}  (TP={bs['tp']}, TN={bs['tn']}, FP={bs['fp']}, FN={bs['fn']})")
-print(f"  Precision    : {bs['precision']:.2f}  |  Recall: {bs['recall']:.2f}")
+print(f"  Fixture cases: {bs['scored_cases']}  (TP={bs['tp']}, TN={bs['tn']}, FP={bs['fp']}, FN={bs['fn']})")
+print(f"  Precision    : {bs['precision']:.2f}  |  Recall: {bs['recall']:.2f}  (synthetic fixtures; not all-6 live scenarios)")
 print("========================================================================")
 PY

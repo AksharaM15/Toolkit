@@ -39,19 +39,21 @@ UNSUPPORTED_SIGMA_FEATURES = [
 ]
 
 _LINUX_FIELD_ALIASES: dict[str, tuple[str, ...]] = {
-    "Image": ("exe_path", "path", "comm"),
-    "OriginalFileName": ("comm",),
-    "CommandLine": ("cmdline", "content", "summary", "title"),
+    "Image": ("exe_path", "exe", "path", "comm", "_EXE", "_COMM"),
+    "OriginalFileName": ("comm", "_COMM"),
+    "CommandLine": ("cmdline", "content", "line", "MESSAGE", "message", "summary", "title"),
     "ParentImage": ("parent_exe", "parent_comm"),
     "ParentCommandLine": ("parent_cmdline",),
     "TargetFilename": ("path", "artifact_path"),
     "TargetObject": ("path",),
-    "User": ("user", "uid"),
-    "Details": ("content", "detail", "summary"),
+    "User": ("user", "uid", "_UID"),
+    "Details": ("content", "detail", "summary", "MESSAGE", "line"),
     "DestinationIp": ("remote_addr", "dest_ip", "dst_ip"),
     "SourceIp": ("local_addr", "src_ip"),
     "DestinationPort": ("remote_port", "dest_port"),
     "SourcePort": ("local_port", "src_port"),
+    "key": ("key", "audit_key"),
+    "type": ("event_type", "type"),
 }
 
 
@@ -96,6 +98,13 @@ def _get_field(event: dict[str, Any], dotted_path: str) -> Any:
         val = event.get(alias)
         if val is not None and val != "":
             return val
+    if dotted_path == "Initiated":
+        st = str(event.get("state") or "").upper()
+        raddr = str(event.get("remote_addr") or "")
+        if st in {"ESTABLISHED", "SYN_SENT", "SYN_RECV"} and raddr not in {"", "0.0.0.0", "::"}:
+            return "true"
+        if st == "LISTEN":
+            return "false"
     return None
 
 
@@ -175,12 +184,14 @@ def _value_matches(actual: Any, expected: Any, modifiers: list[str]) -> bool:
 def _selection_matches(event: dict[str, Any], selection: Any) -> bool:
     if isinstance(selection, list):
         # In Sigma, a list of dicts is OR across elements (or plain string keyword search).
+        haystack = " ".join(
+            str(event.get(k) or "")
+            for k in ("cmdline", "content", "line", "MESSAGE", "message", "summary", "path", "exe_path")
+        )
         for elem in selection:
             if isinstance(elem, dict) and _selection_matches(event, elem):
                 return True
-            if isinstance(elem, str) and _value_matches(
-                f"{event.get('cmdline', '')} {event.get('content', '')}", elem, ["contains"]
-            ):
+            if isinstance(elem, str) and _value_matches(haystack, elem, ["contains"]):
                 return True
         return False
     if not isinstance(selection, dict):
@@ -340,34 +351,57 @@ def scan_events(events: list[dict[str, Any]], rule_dir: str | Path) -> list[dict
 
 
 def evaluate_community_rules(events: list[dict[str, Any]], rule_dir: str | Path) -> dict[str, Any]:
-    """Evaluate a directory of unmodified community Sigma rules with explicit pass/unsupported tracking."""
+    """Evaluate a directory of unmodified community Sigma rules with explicit per-rule results."""
     root = Path(rule_dir)
     loaded_rules: list[dict[str, str]] = []
     unsupported_rules: list[dict[str, str]] = []
+    per_rule_results: list[dict[str, Any]] = []
     findings: list[dict[str, Any]] = []
 
     for path in sorted(root.rglob("*.yml")) + sorted(root.rglob("*.yaml")):
+        rel_name = str(path.relative_to(root))
         try:
             rule = _parse_rule_file(path)
             validate_rule_support(rule)
-            loaded_rules.append({
+            meta = {
                 "id": str(rule.get("id")),
                 "title": str(rule.get("title") or path.stem),
-                "file": str(path.relative_to(root)),
-            })
+                "file": rel_name,
+            }
+            loaded_rules.append(meta)
+            rule_hits: list[dict[str, Any]] = []
             for ev in events:
                 hit = evaluate_event(ev, rule)
                 if hit:
                     findings.append(hit)
+                    rule_hits.append(hit)
+            per_rule_results.append({
+                **meta,
+                "level": str(rule.get("level") or "medium").lower(),
+                "status": "matched" if rule_hits else "evaluated_no_match",
+                "match_count": len(rule_hits),
+                "sample_evidence": rule_hits[0]["evidence"] if rule_hits else None,
+            })
         except RuleFormatError as exc:
-            unsupported_rules.append({"file": str(path.relative_to(root)), "reason": str(exc)})
+            unsupported_rules.append({"file": rel_name, "reason": str(exc)})
+            per_rule_results.append({
+                "file": rel_name,
+                "id": path.stem,
+                "title": path.stem,
+                "level": "unknown",
+                "status": "unsupported",
+                "match_count": 0,
+                "reason": str(exc),
+            })
 
     return {
         "total_rules": len(loaded_rules) + len(unsupported_rules),
         "supported_loaded": len(loaded_rules),
+        "matched_rules_count": sum(1 for r in per_rule_results if r["status"] == "matched"),
         "unsupported_count": len(unsupported_rules),
         "loaded_rules": loaded_rules,
         "unsupported_rules": unsupported_rules,
+        "per_rule_results": per_rule_results,
         "findings": findings,
         "supported_features": SUPPORTED_SIGMA_FEATURES,
         "unsupported_features": UNSUPPORTED_SIGMA_FEATURES,

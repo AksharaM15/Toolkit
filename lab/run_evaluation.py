@@ -15,6 +15,7 @@ import tarfile
 import time
 import tempfile
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -219,19 +220,23 @@ def run_area1_attack_reconstruction(work: Path, priv_key: Path, pub_key: Path) -
 set -e
 mkdir -p /var/log/audit /etc/cron.d /etc/systemd/system /root/.ssh
 chmod 700 /root/.ssh
-cat > /var/log/audit/audit.log <<'EOF'
-type=SYSCALL msg=audit(1766335880.250:91): arch=c000003e syscall=59 success=yes exit=0 uid=0 comm="sh" exe="/usr/bin/sh" key="eval-exec"
-type=EXECVE msg=audit(1766335880.250:91): argc=3 a0="sh" a1="-c" a2=2F746D702F2E63616368655F757064
+T_EP=$(date +%s)
+T_FAIL=$(date -u -d "@$((T_EP - 30))" +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || date -u +"%Y-%m-%dT%H:%M:%SZ")
+T_ACC=$(date -u -d "@$((T_EP - 5))" +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || date -u +"%Y-%m-%dT%H:%M:%SZ")
+T_SUDO=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+cat > /var/log/audit/audit.log <<EOF
+type=SYSCALL msg=audit(${T_EP}.250:91): arch=c000003e syscall=59 success=yes exit=0 uid=0 comm="sh" exe="/usr/bin/sh" key="susp_activity"
+type=EXECVE msg=audit(${T_EP}.250:91): argc=3 a0="sh" a1="-c" a2=2F746D702F2E63616368655F757064
 EOF
-cat > /var/log/auth.log <<'EOF'
-2026-12-21T16:50:01Z vm-target sshd[1001]: Failed password for invalid user admin from 198.51.100.77 port 51001 ssh2
-2026-12-21T16:50:04Z vm-target sshd[1002]: Failed password for invalid user admin from 198.51.100.77 port 51002 ssh2
-2026-12-21T16:50:07Z vm-target sshd[1003]: Failed password for root from 198.51.100.77 port 51003 ssh2
-2026-12-21T16:50:10Z vm-target sshd[1004]: Failed password for root from 198.51.100.77 port 51004 ssh2
-2026-12-21T16:50:13Z vm-target sshd[1005]: Failed password for root from 198.51.100.77 port 51005 ssh2
-2026-12-21T16:51:02Z vm-target sshd[1042]: Accepted publickey for root from 198.51.100.77 port 54321 ssh2: ED25519 SHA256:EvalAttackKey
-2026-12-21T16:51:02Z vm-target sshd[1042]: pam_unix(sshd:session): session opened for user root(uid=0) by (uid=0)
-2026-12-21T16:51:20Z vm-target sudo[1088]: deploy : TTY=pts/1 ; PWD=/tmp ; USER=root ; COMMAND=/bin/sh -c /tmp/.cache_upd
+cat > /var/log/auth.log <<EOF
+${T_FAIL} vm-target sshd[1001]: Failed password for invalid user admin from 198.51.100.77 port 51001 ssh2
+${T_FAIL} vm-target sshd[1002]: Failed password for invalid user admin from 198.51.100.77 port 51002 ssh2
+${T_FAIL} vm-target sshd[1003]: Failed password for root from 198.51.100.77 port 51003 ssh2
+${T_FAIL} vm-target sshd[1004]: Failed password for root from 198.51.100.77 port 51004 ssh2
+${T_FAIL} vm-target sshd[1005]: Failed password for root from 198.51.100.77 port 51005 ssh2
+${T_ACC} vm-target sshd[1042]: Accepted publickey for root from 198.51.100.77 port 54321 ssh2: ED25519 SHA256:EvalAttackKey
+${T_ACC} vm-target sshd[1042]: pam_unix(sshd:session): session opened for user root(uid=0) by (uid=0)
+${T_SUDO} vm-target sudo[1088]: deploy : TTY=pts/1 ; PWD=/tmp ; USER=root ; COMMAND=/bin/sh -c /tmp/.cache_upd
 EOF
 cat > /etc/cron.d/sys-telemetry <<'EOF'
 * * * * * root /tmp/.cache_upd --heartbeat >/dev/null 2>&1
@@ -526,16 +531,19 @@ def run_area4_attack_and_sigma(work: Path, downloads: Path, area1_case: Path, of
         {"path": "/etc/ld.so.preload", "command_line": "LD_PRELOAD=/tmp/hook.so /usr/bin/id"},
         {"command_line": "chmod +s /tmp/.cache_upd", "TargetFilename": "/tmp/.cache_upd"},
         {"command_line": "awk 'BEGIN {system(\"/bin/sh\")}'", "exe_path": "/usr/bin/awk"},
-        {"remote_addr": "198.51.100.77", "remote_port": 4444, "local_port": 51822, "exe_path": "/tmp/.cache_upd"},
+        {"state": "ESTABLISHED", "remote_addr": "198.51.100.77", "remote_port": 4444, "local_port": 51822, "exe_path": "/tmp/.cache_upd"},
     ]
     events_path.write_text("\n".join(json.dumps(e) for e in sample_events) + "\n", encoding="utf-8")
 
     rc_sig, out_sig, _ = run_cmd(CLI + ["sigma", "run", "--rules", str(rules_dir), "--events", str(events_path)])
+    rc_case_sig, out_case_sig, _ = run_cmd(CLI + ["sigma", "run", "--rules", str(rules_dir), "--case", str(area1_case)])
     rc_feat, out_feat, _ = run_cmd(CLI + ["sigma", "features"])
 
     sig_json = json.loads(out_sig)
+    case_sig_json = json.loads(out_case_sig)
     (area / "attack_stix_summary.json").write_text(out_stix, encoding="utf-8")
     (area / "sigma_20_results.json").write_text(out_sig, encoding="utf-8")
+    (area / "sigma_20_case_results.json").write_text(out_case_sig, encoding="utf-8")
     (area / "sigma_features.json").write_text(out_feat, encoding="utf-8")
 
     return {
@@ -550,8 +558,13 @@ def run_area4_attack_and_sigma(work: Path, downloads: Path, area1_case: Path, of
             "total_rules": sig_json.get("total_rules"),
             "supported_loaded": sig_json.get("supported_loaded"),
             "unsupported_count": sig_json.get("unsupported_count"),
+            "matched_rules_count": sig_json.get("matched_rules_count"),
             "findings_count": len(sig_json.get("findings", [])),
             "findings_rules": sorted({f.get("title") or f.get("id") for f in sig_json.get("findings", [])}),
+            "per_rule_results": sig_json.get("per_rule_results", []),
+            "case_scan_matched_rules_count": case_sig_json.get("matched_rules_count"),
+            "case_scan_findings_rules": sorted({f.get("title") or f.get("id") for f in case_sig_json.get("findings", [])}),
+            "case_scan_per_rule_results": case_sig_json.get("per_rule_results", []),
             "unsupported_list": sig_json.get("unsupported_rules", []),
         },
         "features": json.loads(out_feat),
@@ -565,8 +578,10 @@ def run_area5_historical_baselining(work: Path, priv_key: Path, pub_key: Path) -
     db_dirty_initial = area / "baseline_dirty_initial.db"
 
     snapshots: list[Path] = []
-    # Collect 3 real volatile snapshots sequentially from this Linux host using static binary
-    for i, ts in enumerate(["2026-12-21T10:00:00Z", "2026-12-21T11:00:00Z", "2026-12-21T12:00:00Z"], start=1):
+    # Collect 3 real sequential snapshots from this running Linux host using natural wallclock time
+    for i in (1, 2, 3):
+        if i > 1:
+            time.sleep(1.1)
         cdir = area / f"host_snap_{i}"
         arts = cdir / "artifacts"
         arts.mkdir(parents=True, exist_ok=True)
@@ -598,7 +613,7 @@ def run_area5_historical_baselining(work: Path, priv_key: Path, pub_key: Path) -
             )
         _seal_case_dir(cdir, arts, f"omarchy-snap-{i}", priv_key, pub_key, collection_mode="local-host-quick")
         snapshots.append(cdir)
-        rc, _, err = run_cmd(CLI + ["baseline", "record", str(cdir), "--db", str(db_clean_trend), "--timestamp", ts])
+        rc, _, err = run_cmd(CLI + ["baseline", "record", str(cdir), "--db", str(db_clean_trend)])
         if rc != 0:
             raise RuntimeError(f"baseline record #{i} failed: {err}")
 
@@ -607,11 +622,11 @@ def run_area5_historical_baselining(work: Path, priv_key: Path, pub_key: Path) -
     (area / "baseline_3runs_report.json").write_text(out_rep, encoding="utf-8")
     (area / "baseline_3runs_report.md").write_text(out_md, encoding="utf-8")
 
-    # Dirty initial baseline scenario: Collection #1 already contains pre-existing suspicious cron + /tmp binary
-    for i, ts in enumerate(["2026-12-21T08:00:00Z", "2026-12-21T09:00:00Z"], start=1):
+    # Dirty initial baseline scenario: Collection #1 already contains pre-existing suspicious cron
+    for i in (1, 2):
         d_cdir = area / f"dirty_snap_{i}"
         shutil.copytree(snapshots[1], d_cdir)  # already contains compromised cron persistence
-        rc, _, err = run_cmd(CLI + ["baseline", "record", str(d_cdir), "--db", str(db_dirty_initial), "--timestamp", ts])
+        rc, _, err = run_cmd(CLI + ["baseline", "record", str(d_cdir), "--db", str(db_dirty_initial)])
         if rc != 0:
             raise RuntimeError(f"dirty baseline record #{i} failed: {err}")
 
@@ -662,13 +677,14 @@ def run_area6_journald_timeline(work: Path, area1_case: Path) -> dict[str, Any]:
 
     case_tl = area / "case_timeline"
     shutil.copytree(area1_case, case_tl)
+    now_utc = datetime.now(timezone.utc)
     logs_p = case_tl / "artifacts" / "logs" / "logs_and_files.json"
     logs_data = json.loads(logs_p.read_text(encoding="utf-8"))
     logs_data.setdefault("file_metadata_checks", []).append({
         "path": "/tmp/.cache_upd",
         "status": "OK",
-        "mtime_utc": "2026-12-20T01:00:00Z",
-        "ctime_utc": "2026-12-21T16:51:22Z",
+        "mtime_utc": (now_utc - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "ctime_utc": (now_utc - timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "anomalies": ["MTIME_OLDER_THAN_CTIME"],
     })
     logs_p.write_text(json.dumps(logs_data, indent=2), encoding="utf-8")
@@ -775,7 +791,8 @@ python3 lab/run_evaluation.py --offline
 ## 4. MITRE ATT&CK STIX & 20 Unmodified Community Sigma Rules
 
 - **Official `enterprise-attack.json` SHA-256:** `{a4['stix_sha256']}` -> `{a4['stix_summary']['techniques_loaded']}` techniques loaded (`{a4['stix_summary']['linux_techniques_count']}` Linux, `{a4['stix_summary']['tactics_count']}` tactics)
-- **SigmaHQ 20-rule run (`events` SHA-256 `{a4['events_sha256']}`):** total=`{a4['sigma_summary']['total_rules']}`, evaluated=`{a4['sigma_summary']['supported_loaded']}`, detections=`{a4['sigma_summary']['findings_count']}` ({', '.join(a4['sigma_summary']['findings_rules'])}), unsupported=`{a4['sigma_summary']['unsupported_count']}` ({unsup_lines})
+- **SigmaHQ 20-rule run (`events` SHA-256 `{a4['events_sha256']}`):** total=`{a4['sigma_summary']['total_rules']}`, evaluated=`{a4['sigma_summary']['supported_loaded']}`, matched_rules=`{a4['sigma_summary'].get('matched_rules_count')}` / `{a4['sigma_summary']['findings_count']}` hits ({', '.join(a4['sigma_summary']['findings_rules'])}), unsupported=`{a4['sigma_summary']['unsupported_count']}` ({unsup_lines})
+- **SigmaHQ against collected Ubuntu case (`toolkit sigma run --case ...`):** matched_rules=`{a4['sigma_summary'].get('case_scan_matched_rules_count')}` ({', '.join(a4['sigma_summary'].get('case_scan_findings_rules') or []) or 'None'})
 
 ## 5. Longitudinal Host Baselining (`baseline_3runs.db`)
 

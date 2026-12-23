@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from analysis.reconstruct import reconstruct_attack
 from analysis.timeline import analyze_timeline_gaps, build_timeline, parse_journald_export
 from collectors.logs_and_files import parse_auditd_lines
 from detection.replay import replay_case
@@ -127,6 +128,16 @@ class TimelineJournaldGapTests(unittest.TestCase):
         self.assertEqual(len(a_rows), 1)
         self.assertEqual(a_rows[0]["timestamp_provenance"], "auditd_msg_epoch")
         self.assertIn("/tmp/.cache_upd", a_rows[0]["summary"])
+
+        recon = reconstruct_attack(
+            processes=[],
+            extra={"audit_events": events},
+            ranked_findings=[],
+            timeline=tl,
+        )
+        self.assertEqual(recon["stage_count"], 1)
+        self.assertEqual(recon["stages"][0]["tactic"], "Execution")
+        self.assertTrue(any(l["relation"] == "audited_execution" for l in recon["causal_links"]))
 
 
 if __name__ == "__main__":

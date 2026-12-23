@@ -698,9 +698,29 @@ def _cmd_sigma_features(_args: argparse.Namespace) -> int:
 def _cmd_sigma_test(args: argparse.Namespace) -> int:
     events: list[dict[str, Any]] = []
     if args.case:
-        src = _resolve_case_source(Path(args.case))
+        cpath = Path(args.case)
+        src = _resolve_case_source(cpath)
         rep = replay_case(src)
-        events = list(rep.get("processes", []))
+        snap = _load_snapshot_dir(cpath)
+        procs = [dict(p) for p in rep.get("processes", [])]
+        p_map = {p.get("pid"): p for p in procs if isinstance(p.get("pid"), int)}
+        for p in procs:
+            p.setdefault("_artifact_path", "volatile/processes.jsonl")
+            par = p_map.get(p.get("ppid"))
+            if par:
+                p.setdefault("parent_comm", par.get("comm"))
+                p.setdefault("parent_exe", par.get("exe_path") or par.get("comm"))
+                p.setdefault("parent_cmdline", par.get("cmdline"))
+        events.extend(procs)
+        for s in snap.get("sockets") or []:
+            events.append({**s, "_artifact_path": "volatile/sockets.jsonl"})
+        for pitem in (snap.get("persistence") or {}).get("items", []):
+            events.append({**pitem, "_artifact_path": "persistence/persistence.json"})
+        lf = snap.get("logs_and_files") or {}
+        for ev in lf.get("audit_events", []):
+            events.append({**ev, "_artifact_path": "logs/audit_events"})
+        for ev in lf.get("auth_events", []):
+            events.append({**ev, "_artifact_path": "logs/auth_events"})
         for t in rep.get("timeline", []):
             events.append(t)
     elif args.events:

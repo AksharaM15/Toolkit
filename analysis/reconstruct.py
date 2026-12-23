@@ -150,6 +150,22 @@ def reconstruct_attack(
     sockets = extra.get("sockets", [])
     log_items = extra.get("log_items", [])
     auth_events = extra.get("auth_events", [])
+    audit_events = extra.get("audit_events", [])
+
+    def _is_susp_audit(ev: dict[str, Any]) -> bool:
+        hay = " ".join(
+            str(ev.get(k) or "") for k in ("exe_path", "cmdline", "comm", "audit_key", "key", "line")
+        ).lower()
+        return any(
+            tok in hay
+            for tok in (
+                "/tmp/", "/var/tmp/", "/dev/shm/", "/dev/tcp", "base64",
+                "chmod", "ld.so.preload", "histfile=/dev/null", "auditctl",
+                "susp_activity", "eval-exec", "nc -e", "python -c",
+            )
+        )
+
+    susp_audit = [ev for ev in audit_events if _is_susp_audit(ev)]
 
     susp_procs = sorted(
         (
@@ -181,7 +197,14 @@ def reconstruct_attack(
         f for f in ranked_findings
         if str(f.get("id", "")) in ("HOST-LOGIN-AFTER-FAILURES", "HOST-BRUTE-FORCE")
     ]
-    accepted_auth = [e for e in auth_events if "Accepted " in str(e.get("line", ""))]
+    accepted_auth = [
+        e for e in auth_events
+        if any(tok in str(e.get("line", "")) for tok in ("Accepted ", "session opened", "COMMAND="))
+    ]
+    audit_auth = [
+        e for e in audit_events
+        if str(e.get("event_type", "")).upper() in ("USER_LOGIN", "USER_AUTH", "USER_START")
+    ]
     service_parents = {"nginx", "apache2", "httpd", "php-fpm", "sshd", "cron"}
     anomalous_spawns = []
     for p in susp_procs:
@@ -194,7 +217,7 @@ def reconstruct_attack(
                 "to": f"{p.get('exe_path') or p.get('comm')} (pid={p.get('pid')})",
             })
 
-    if webshells or ssh_forced or anomalous_spawns or auth_alerts or accepted_auth:
+    if webshells or ssh_forced or anomalous_spawns or auth_alerts or accepted_auth or audit_auth:
         artifacts = (
             [str(w.get("path")) for w in webshells]
             + [str(s.get("path")) for s in ssh_forced]
@@ -202,10 +225,13 @@ def reconstruct_attack(
         )
         if accepted_auth and not auth_alerts:
             artifacts.append(str(accepted_auth[-1].get("line", ""))[:90])
+        if audit_auth:
+            artifacts.append(f"auditd:{audit_auth[-1].get('event_type')} serial={audit_auth[-1].get('audit_serial')}")
         artifacts += [f"parent={par.get('comm')}->pid={ch.get('pid')}" for par, ch in anomalous_spawns]
         auth_ts = (
             str(accepted_auth[-1].get("timestamp_utc")) if accepted_auth
-            else (str(auth_events[0].get("timestamp_utc")) if auth_events else "")
+            else (str(audit_auth[-1].get("timestamp_utc")) if audit_auth
+                  else (str(auth_events[0].get("timestamp_utc")) if auth_events else ""))
         )
         ts_val = (
             proc_ts.get(str(anomalous_spawns[0][1]["pid"])) if anomalous_spawns
@@ -216,18 +242,19 @@ def reconstruct_attack(
             "tactic": "Initial Access",
             "title": "Authentication Compromise / Service Entry / Forced SSH",
             "timestamp_utc": ts_val,
-            "actor": anomalous_spawns[0][0].get("comm") if anomalous_spawns else ("auth/ssh" if (auth_alerts or accepted_auth or ssh_forced) else "web"),
+            "actor": anomalous_spawns[0][0].get("comm") if anomalous_spawns else ("auth/ssh" if (auth_alerts or accepted_auth or audit_auth or ssh_forced) else "web"),
             "artifacts": artifacts[:5],
             "mitre_techniques": sorted({
                 t for t in (["T1505.003"] if webshells else [])
                 + (["T1098.004"] if ssh_forced else [])
                 + (["T1059.004"] if anomalous_spawns else [])
-                + (["T1110.001", "T1078"] if (auth_alerts or accepted_auth) else [])
+                + (["T1110.001", "T1078"] if (auth_alerts or accepted_auth or audit_auth) else [])
             }),
-            "evidence_summary": f"{len(auth_alerts)} auth alert(s), {len(accepted_auth)} login event(s), {len(webshells)} webshell(s), {len(ssh_forced)} forced SSH key(s), {len(anomalous_spawns)} unexpected service spawn(s).",
+            "evidence_summary": f"{len(auth_alerts)} auth alert(s), {len(accepted_auth)} login/session event(s), {len(audit_auth)} auditd auth event(s), {len(webshells)} webshell(s), {len(ssh_forced)} forced SSH key(s), {len(anomalous_spawns)} unexpected service spawn(s).",
         })
 
-    # Rank recovered_artifact_path and deleted/memfd/tmp binaries ahead of generic RWX mappings
+    # Rank recovered_artifact_path and deleted/memfd/tmp binaries ahead of generic RWX mappings,
+    # and include matching suspicious auditd EXECVE/SYSCALL records.
     implant_procs = [
         p for p in susp_procs
         if (p.get("flags") or {}).get("exe_deleted")
@@ -235,8 +262,8 @@ def reconstruct_attack(
         or (p.get("flags") or {}).get("exec_from_tmp_or_shm")
         or int((p.get("flags") or {}).get("anon_rwx_count") or 0) > 0
     ]
-    if implant_procs:
-        first_p = implant_procs[0]
+    if implant_procs or susp_audit:
+        first_p = implant_procs[0] if implant_procs else None
         for p in implant_procs[:3]:
             if p.get("recovered_artifact_path"):
                 causal_links.append({
@@ -244,15 +271,33 @@ def reconstruct_attack(
                     "relation": "recovered_elf_payload",
                     "to": str(p.get("recovered_artifact_path")),
                 })
+        for ev in susp_audit[:3]:
+            causal_links.append({
+                "from": f"auditd serial={ev.get('audit_serial')} ({ev.get('exe_path') or ev.get('comm') or 'exec'})",
+                "relation": "audited_execution",
+                "to": str(ev.get("cmdline") or ev.get("line", ""))[:120],
+            })
+        exec_artifacts = [f"pid={p.get('pid')} {p.get('exe_path') or p.get('comm')}" for p in implant_procs[:4]] + [
+            f"auditd:serial={ev.get('audit_serial')} {ev.get('cmdline') or ev.get('exe_path') or ''}"[:80]
+            for ev in susp_audit[:4]
+        ]
+        exec_ts = (
+            proc_ts.get(str(first_p.get("pid")), "") if first_p
+            else str(susp_audit[0].get("timestamp_utc") or "")
+        )
+        exec_actor = (
+            f"uid={first_p.get('uid')} ({first_p.get('comm')})" if first_p
+            else f"uid={susp_audit[0].get('uid', '?')} ({susp_audit[0].get('comm') or 'auditd'})"
+        )
         stages.append({
             "stage_order": len(stages) + 1,
             "tactic": "Execution",
-            "title": "Untrusted / Fileless / Deleted Binary Execution",
-            "timestamp_utc": proc_ts.get(str(first_p.get("pid")), ""),
-            "actor": f"uid={first_p.get('uid')} ({first_p.get('comm')})",
-            "artifacts": [f"pid={p.get('pid')} {p.get('exe_path') or p.get('comm')}" for p in implant_procs[:5]],
+            "title": "Untrusted / Fileless / Audited Execution",
+            "timestamp_utc": exec_ts,
+            "actor": exec_actor,
+            "artifacts": exec_artifacts[:6],
             "mitre_techniques": ["T1059.004", "T1070.004", "T1620"],
-            "evidence_summary": f"{len(implant_procs)} active process(es) executing from deleted binary, memfd, RWX anonymous mappings, or /tmp|/dev/shm.",
+            "evidence_summary": f"{len(implant_procs)} suspicious live process(es) and {len(susp_audit)} suspicious auditd execution record(s).",
         })
 
     # Stage 3: Persistence & Host Software Compromise

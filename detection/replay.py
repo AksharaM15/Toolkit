@@ -314,7 +314,9 @@ def replay_case(
     for rel_path, raw in files.items():
         low = rel_path.lower()
         if ("journal" in low or "journald" in low) and low.endswith((".json", ".jsonl")):
-            journal_events.extend(parse_journald_export(raw))
+            jevs = parse_journald_export(raw)
+            journal_events.extend(jevs)
+            records.extend(_add_source(jevs, rel_path))
     for rel_path, payload in parsed_payloads.items():
         low = rel_path.lower()
         if low.endswith("host_info.json") and isinstance(payload, dict):
@@ -325,9 +327,12 @@ def replay_case(
         if "logs" in low and isinstance(payload, dict):
             logs["logs"].extend(payload.get("logs", []))
             logs["file_metadata_checks"].extend(payload.get("file_metadata_checks", []))
-            logs.setdefault("auth_events", []).extend(payload.get("auth_events", []))
-            logs.setdefault("audit_events", []).extend(payload.get("audit_events", []))
-            records.extend(_add_source([e for e in payload.get("audit_events", []) if isinstance(e, dict)], "logs/audit_events"))
+            auth_list = [e for e in payload.get("auth_events", []) if isinstance(e, dict)]
+            logs.setdefault("auth_events", []).extend(auth_list)
+            records.extend(_add_source(auth_list, "logs/auth_events"))
+            audit_list = [e for e in payload.get("audit_events", []) if isinstance(e, dict)]
+            logs.setdefault("audit_events", []).extend(audit_list)
+            records.extend(_add_source(audit_list, "logs/audit_events"))
             journal_events.extend(payload.get("journal_events", []))
             logs.setdefault("collected_at_utc", payload.get("collected_at_utc"))
         if "package" in low and isinstance(payload, dict):
@@ -345,6 +350,18 @@ def replay_case(
             crossview.extend(payload if isinstance(payload, list) else [payload] if isinstance(payload, dict) else [])
         if "impact_ledger" in low:
             impact_ledger.extend(payload if isinstance(payload, list) else [payload] if isinstance(payload, dict) else [])
+
+    proc_by_pid = {
+        r["pid"]: r for r in records
+        if isinstance(r.get("pid"), int) and "process" in str(r.get("_artifact_path", "")).lower()
+    }
+    for r in records:
+        ppid = r.get("ppid")
+        if isinstance(ppid, int) and ppid in proc_by_pid:
+            par = proc_by_pid[ppid]
+            r.setdefault("parent_comm", par.get("comm"))
+            r.setdefault("parent_exe", par.get("exe_path") or par.get("comm"))
+            r.setdefault("parent_cmdline", par.get("cmdline"))
 
     sigma_dir = Path(sigma_rule_dir) if sigma_rule_dir else DEFAULT_SIGMA_RULES
     yara_dir = Path(yara_rule_dir) if yara_rule_dir else DEFAULT_YARA_RULES

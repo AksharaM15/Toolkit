@@ -73,7 +73,34 @@ class TestSigmaYamlAndAttackStix(unittest.TestCase):
             res = evaluate_community_rules(events, td)
             self.assertEqual(res["supported_loaded"], 2)
             self.assertEqual(res["unsupported_count"], 2)
+            self.assertEqual(res["matched_rules_count"], 2)
+            self.assertEqual(len(res["per_rule_results"]), 4)
             self.assertEqual({f["id"] for f in res["findings"]}, {"comm-001", "comm-cidr-1"})
+
+    def test_sigma_auditd_key_keyword_and_initiated_socket(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            td = Path(tmpdir)
+            (td / "audit_key.yml").write_text(
+                "title: Audit watch\nid: s-aud\nlogsource:\n  product: linux\n  service: auditd\ndetection:\n  sel:\n    key: susp_activity\n  condition: sel\n",
+                encoding="utf-8",
+            )
+            (td / "kw_syslog.yml").write_text(
+                "title: Keyword line\nid: s-kw\ndetection:\n  keywords:\n    - 'HISTFILE=/dev/null'\n  condition: keywords\n",
+                encoding="utf-8",
+            )
+            (td / "net_cb.yml").write_text(
+                "title: Callback port\nid: s-net\ndetection:\n  sel:\n    Initiated: 'true'\n    DestinationPort: [4444]\n  filter_local:\n    DestinationIp|cidr: ['127.0.0.0/8']\n  condition: sel and not filter_local\n",
+                encoding="utf-8",
+            )
+            events = [
+                {"audit_key": "susp_activity", "cmdline": "curl http://evil", "_artifact_path": "logs/audit_events"},
+                {"MESSAGE": "user ran HISTFILE=/dev/null bash", "_artifact_path": "journal.jsonl"},
+                {"state": "ESTABLISHED", "remote_addr": "127.0.0.1", "remote_port": 4444, "_artifact_path": "volatile/sockets.jsonl"},
+                {"state": "ESTABLISHED", "remote_addr": "198.51.100.77", "remote_port": 4444, "_artifact_path": "volatile/sockets.jsonl"},
+            ]
+            res = evaluate_community_rules(events, td)
+            self.assertEqual(res["matched_rules_count"], 3)
+            self.assertEqual(len(res["findings"]), 3)
 
     def test_load_attack_stix_bundle(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

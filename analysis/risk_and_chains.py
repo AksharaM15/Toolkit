@@ -44,6 +44,7 @@ def _read_case_artifacts(case_path: Path) -> dict[str, Any]:
         "persistence_items": [],
         "log_items": [],
         "auth_events": [],
+        "audit_events": [],
         "stealth_items": [],
         "host_info": {},
     }
@@ -86,6 +87,7 @@ def _read_case_artifacts(case_path: Path) -> dict[str, Any]:
                 ldata = json.loads(text)
                 out["log_items"].extend(ldata.get("logs", []))
                 out["auth_events"].extend(ldata.get("auth_events", []))
+                out["audit_events"].extend(ldata.get("audit_events", []))
             except json.JSONDecodeError:
                 pass
         elif rel == "stealth/stealth.json":
