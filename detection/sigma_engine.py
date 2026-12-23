@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import base64
 import fnmatch
+import ipaddress
 import json
 import re
 from pathlib import Path
@@ -22,17 +23,17 @@ except ImportError:  # pragma: no cover
 SUPPORTED_SIGMA_FEATURES = [
     "YAML and JSON-form YAML rule loading (via PyYAML when installed, stdlib JSON fallback)",
     "Selection dictionaries and list-of-dictionaries OR groups",
-    "Field modifiers: equals (default), contains, startswith, endswith, re, base64, base64offset",
+    "Field modifiers: equals (default), contains, startswith, endswith, re, base64, base64offset, cidr",
     "Multi-value conjunction modifier |all (e.g. CommandLine|contains|all)",
     "Boolean condition expressions: and, or, not, parentheses",
     "Quantified conditions: '1 of them', 'all of them', '1 of <prefix>*', 'all of <prefix>*'",
-    "Linux logsource field normalization (Image, CommandLine, ParentImage, TargetFilename, User)",
+    "Linux logsource field normalization (Image, CommandLine, ParentImage, TargetFilename, User, DestinationIp, SourceIp)",
 ]
 
 UNSUPPORTED_SIGMA_FEATURES = [
     "Aggregation pipes and correlation (| count() >, | min, | max, timeframe, near)",
-    "Network CIDR modifier (|cidr) and Windows dash normalization (|windash)",
-    "Dynamic value expand modifiers (|expand) and %EnvironmentVar% placeholders",
+    "Windows dash normalization (|windash) and dynamic expand modifiers (|expand)",
+    "Environment variables (%EnvironmentVar% placeholders)",
     "Windows/cloud-specific logsource schemas (powershell, registry_*, sysmon windows EventID)",
     "Multi-document YAML correlation files containing 'action: global' or 'action: repeat'",
 ]
@@ -47,6 +48,10 @@ _LINUX_FIELD_ALIASES: dict[str, tuple[str, ...]] = {
     "TargetObject": ("path",),
     "User": ("user", "uid"),
     "Details": ("content", "detail", "summary"),
+    "DestinationIp": ("remote_addr", "dest_ip", "dst_ip"),
+    "SourceIp": ("local_addr", "src_ip"),
+    "DestinationPort": ("remote_port", "dest_port"),
+    "SourcePort": ("local_port", "src_port"),
 }
 
 
@@ -131,6 +136,16 @@ def _single_match(actual: Any, expected_val: Any, modifier: str) -> bool:
             for b64 in _expand_base64(right, offset=True):
                 if b64 in left:
                     return True
+        if modifier == "cidr":
+            try:
+                net = ipaddress.ip_network(right, strict=False)
+            except ValueError as exc:
+                raise RuleFormatError(f"invalid CIDR {right!r}: {exc}") from exc
+            try:
+                if ipaddress.ip_address(left.strip()) in net:
+                    return True
+            except ValueError:
+                return False
         if modifier == "re":
             try:
                 if re.search(right, left, re.IGNORECASE):
@@ -146,9 +161,9 @@ def _value_matches(actual: Any, expected: Any, modifiers: list[str]) -> bool:
     if len(core) > 1 and not set(core).issubset({"contains", "base64", "base64offset"}):
         raise RuleUnsupportedError(f"unsupported chained modifier combination {modifiers!r}")
     op = core[0]
-    if op in {"cidr", "windash", "expand"}:
+    if op in {"windash", "expand"}:
         raise RuleUnsupportedError(f"modifier |{op} is unsupported")
-    if op not in {"equals", "contains", "startswith", "endswith", "re", "base64", "base64offset"}:
+    if op not in {"equals", "contains", "startswith", "endswith", "re", "base64", "base64offset", "cidr"}:
         raise RuleUnsupportedError(f"unsupported field modifier {op!r}")
 
     expected_values = expected if isinstance(expected, list) else [expected]

