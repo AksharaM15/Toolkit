@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import sqlite3
 import stat
 from datetime import datetime, timezone
 from pathlib import Path
@@ -151,6 +152,42 @@ def _verify_dpkg_md5sums(
     return mismatches
 
 
+def _parse_rpm_sqlite(rpm_sqlite: Path) -> list[dict[str, str]]:
+    """Extract package names from an RPM SQLite database in strict read-only mode."""
+    if not rpm_sqlite.is_file():
+        return []
+    packages: list[dict[str, str]] = []
+    seen: set[str] = set()
+    try:
+        conn = sqlite3.connect(f"file:{rpm_sqlite}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return []
+    try:
+        tables = {
+            str(r[0])
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        if "Name" in tables:
+            for (raw_key,) in conn.execute('SELECT DISTINCT key FROM "Name" ORDER BY key').fetchall():
+                name = raw_key.decode("utf-8", errors="replace").rstrip("\x00") if isinstance(raw_key, bytes) else str(raw_key)
+                if name and name not in seen:
+                    seen.add(name)
+                    packages.append({"package": name, "format": "rpm_sqlite"})
+        elif "Packages" in tables:
+            cols = [str(r[1]).lower() for r in conn.execute('PRAGMA table_info("Packages")').fetchall()]
+            if "name" in cols:
+                for row in conn.execute('SELECT name, version FROM "Packages" ORDER BY name').fetchall():
+                    name = str(row[0] or "")
+                    if name and name not in seen:
+                        seen.add(name)
+                        packages.append({"package": name, "version": str(row[1] or ""), "format": "rpm_sqlite"})
+    except sqlite3.Error:
+        pass
+    finally:
+        conn.close()
+    return packages
+
+
 def collect_packages(
     root_path: str | Path = "/", verify_dpkg_hashes: bool = True
 ) -> dict[str, Any]:
@@ -162,6 +199,7 @@ def collect_packages(
     rpm_bdb = root / "var/lib/rpm/Packages"
 
     dpkg_pkgs = _parse_dpkg_status(dpkg_status)
+    rpm_pkgs = _parse_rpm_sqlite(rpm_sqlite)
     dpkg_mismatches = _verify_dpkg_md5sums(root, dpkg_info) if verify_dpkg_hashes else []
 
     db_records: list[dict[str, Any]] = []
@@ -193,9 +231,11 @@ def collect_packages(
         "summary": {
             "package_databases_found": len(db_records),
             "dpkg_packages_parsed": len(dpkg_pkgs),
+            "rpm_packages_parsed": len(rpm_pkgs),
             "dpkg_md5_mismatches": len(dpkg_mismatches),
         },
         "databases": db_records,
         "dpkg_packages": dpkg_pkgs,
+        "rpm_packages": rpm_pkgs,
         "dpkg_md5_mismatches": dpkg_mismatches,
     }
