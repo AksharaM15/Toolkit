@@ -4,10 +4,74 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import stat
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+
+_AUDIT_HDR_RE = re.compile(r"type=([A-Z0-9_]+)\s+msg=audit\((\d+(?:\.\d+)?):(\d+)\):")
+_AUDIT_KV_RE = re.compile(r'(\w+)=(?:"([^"]*)"|([^\s]+))')
+
+
+def _decode_audit_arg(raw: str) -> str:
+    if len(raw) >= 2 and len(raw) % 2 == 0 and all(c in "0123456789abcdefABCDEF" for c in raw):
+        try:
+            decoded = bytes.fromhex(raw).decode("utf-8", errors="replace").rstrip("\x00")
+            if decoded and all(32 <= ord(ch) < 127 or ch in "\t" for ch in decoded):
+                return decoded
+        except ValueError:
+            pass
+    return raw
+
+
+def parse_auditd_lines(text: str, path: str = "/var/log/audit/audit.log") -> list[dict[str, Any]]:
+    """Parse Linux auditd log lines into normalized event records keyed by audit timestamp."""
+    by_serial: dict[tuple[str, str], dict[str, Any]] = {}
+    for line in text.splitlines():
+        m = _AUDIT_HDR_RE.search(line)
+        if not m:
+            continue
+        ev_type, epoch_s, serial = m.group(1), m.group(2), m.group(3)
+        rec_key = (epoch_s, serial)
+        entry = by_serial.setdefault(
+            rec_key,
+            {
+                "timestamp_utc": _iso_from_ts(float(epoch_s)),
+                "audit_serial": int(serial),
+                "event_type": ev_type,
+                "path": path,
+                "line": line[:240],
+                "args": [],
+            },
+        )
+        kv = dict((k, v1 if v1 != "" else v2) for k, v1, v2 in _AUDIT_KV_RE.findall(line))
+        if ev_type != "EXECVE" and entry["event_type"] == "PATH":
+            entry["event_type"] = ev_type
+        for field_src, field_dst in (("exe", "exe_path"), ("comm", "comm"), ("key", "audit_key"), ("uid", "uid"), ("auid", "auid")):
+            if field_src in kv and field_dst not in entry:
+                val: Any = kv[field_src]
+                if field_src in ("uid", "auid") and str(val).isdigit():
+                    val = int(val)
+                entry[field_dst] = val
+        if ev_type == "EXECVE":
+            argv = [
+                _decode_audit_arg(kv[k])
+                for k in sorted(kv.keys(), key=lambda x: int(x[1:]) if x.startswith("a") and x[1:].isdigit() else 999)
+                if k.startswith("a") and k[1:].isdigit()
+            ]
+            if argv:
+                entry["args"] = argv
+                entry["cmdline"] = " ".join(argv)
+                entry["event_type"] = "EXECVE"
+    out = []
+    for entry in by_serial.values():
+        if "cmdline" not in entry and entry.get("exe_path"):
+            entry["cmdline"] = str(entry["exe_path"])
+        entry.pop("args", None)
+        out.append(entry)
+    return out
 
 
 def _utc_now_iso() -> str:
@@ -217,6 +281,7 @@ def collect_logs_and_files(
         ("lastlog", root / "var/log/lastlog"),
         ("utmp_run", root / "run/utmp"),
         ("utmp_var_run", root / "var/run/utmp"),
+        ("audit_log", root / "var/log/audit/audit.log"),
     ]
 
     log_dir = root / "var/log"
@@ -225,6 +290,14 @@ def collect_logs_and_files(
             for name in sorted(os.listdir(log_dir)):
                 if name.startswith(("auth.log.", "secure.", "wtmp.", "btmp.")):
                     log_candidates.append(("rotated_log", log_dir / name))
+        except OSError:
+            pass
+    audit_dir = root / "var/log/audit"
+    if audit_dir.is_dir():
+        try:
+            for name in sorted(os.listdir(audit_dir)):
+                if name.startswith("audit.log."):
+                    log_candidates.append(("rotated_log", audit_dir / name))
         except OSError:
             pass
 
@@ -255,7 +328,7 @@ def collect_logs_and_files(
     log_records: list[dict[str, Any]] = []
     for kind, p in log_candidates:
         digest, nbytes, status, consistency, impact_level, meta = _hash_file_capped(p)
-        if status == "MISSING" and kind == "rotated_log":
+        if status == "MISSING" and kind in {"rotated_log", "audit_log"}:
             continue
         if kind in {"lastlog", "wtmp", "btmp", "utmp_run", "utmp_var_run"}:
             meta["zero_byte_anomaly"] = False

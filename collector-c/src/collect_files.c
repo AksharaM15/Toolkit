@@ -126,8 +126,10 @@ int tk_collect_files(tk_bundle_t *bundle, const char *impact_level) {
         "/etc/cron.weekly", "/etc/cron.monthly", "/var/spool/cron", "/etc/systemd",
         "/etc/rc.local", "/etc/profile", "/etc/profile.d", "/etc/bash.bashrc",
         "/etc/ld.so.preload", "/etc/ssh/sshd_config", "/var/log/auth.log",
-        "/var/log/auth.log.1", "/var/log/secure", "/etc/hosts", "/etc/resolv.conf",
-        "/etc/nsswitch.conf", "/var/lib/dpkg/status", "/var/www"};
+        "/var/log/auth.log.1", "/var/log/secure", "/var/log/audit/audit.log",
+        "/var/log/audit/audit.log.1", "/etc/hosts", "/etc/resolv.conf",
+        "/etc/nsswitch.conf", "/var/lib/dpkg/status", "/var/lib/rpm/rpmdb.sqlite",
+        "/var/www"};
     static const char *const index_paths[] = {
         "/etc", "/tmp", "/var/tmp", "/dev/shm", "/usr/local/bin", "/usr/local/sbin",
         "/usr/bin", "/usr/sbin", "/var/www", "/opt", "/root", "/home"};

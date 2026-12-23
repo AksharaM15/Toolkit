@@ -218,6 +218,22 @@ def build_timeline(
             },
         )
 
+    for ev in (logs_and_files_data or {}).get("audit_events", []):
+        epoch, iso_ts = _parse_utc(ev.get("timestamp_utc"))
+        add(
+            epoch,
+            {
+                "timestamp_utc": iso_ts,
+                "timestamp_provenance": "auditd_msg_epoch",
+                "source": "auditd",
+                "category": ev.get("event_type", "SYSCALL"),
+                "path": ev.get("exe_path") or ev.get("path"),
+                "sha256": None,
+                "flags": [f"key={ev['audit_key']}"] if ev.get("audit_key") else [],
+                "summary": f"auditd {ev.get('event_type', 'SYSCALL')} (serial={ev.get('audit_serial')}): {ev.get('cmdline') or ev.get('line', '')}",
+            },
+        )
+
     for rec in journal_events or []:
         epoch, iso_ts = _journal_realtime_iso(rec)
         unit = rec.get("_SYSTEMD_UNIT") or rec.get("SYSLOG_IDENTIFIER") or rec.get("_COMM") or "journal"

@@ -326,6 +326,8 @@ def replay_case(
             logs["logs"].extend(payload.get("logs", []))
             logs["file_metadata_checks"].extend(payload.get("file_metadata_checks", []))
             logs.setdefault("auth_events", []).extend(payload.get("auth_events", []))
+            logs.setdefault("audit_events", []).extend(payload.get("audit_events", []))
+            records.extend(_add_source([e for e in payload.get("audit_events", []) if isinstance(e, dict)], "logs/audit_events"))
             journal_events.extend(payload.get("journal_events", []))
             logs.setdefault("collected_at_utc", payload.get("collected_at_utc"))
         if "package" in low and isinstance(payload, dict):
@@ -350,7 +352,7 @@ def replay_case(
     yara_findings = scan_records(records, yara_dir)
     leads = correlate_findings(
         persistence_data=persistence if persistence["items"] else None,
-        logs_and_files_data=logs if logs["logs"] or logs["file_metadata_checks"] else None,
+        logs_and_files_data=logs if logs["logs"] or logs["file_metadata_checks"] or logs.get("audit_events") else None,
         packages_data=packages if packages["dpkg_md5_mismatches"] or packages["dpkg_packages"] else None,
         volatile_processes=volatile_processes or None,
         crossview_checks=crossview or None,
@@ -358,7 +360,7 @@ def replay_case(
     custody_events, custody_status = _load_custody(files, public_key_path=public_key_path)
     timeline = build_timeline(
         persistence_data=persistence if persistence["items"] else None,
-        logs_and_files_data=logs if logs["logs"] or logs["file_metadata_checks"] else None,
+        logs_and_files_data=logs if logs["logs"] or logs["file_metadata_checks"] or logs.get("audit_events") else None,
         custody_events=custody_events,
         volatile_processes=volatile_processes or None,
         crossview_checks=crossview or None,

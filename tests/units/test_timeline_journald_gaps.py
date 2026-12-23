@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 from analysis.timeline import analyze_timeline_gaps, build_timeline, parse_journald_export
+from collectors.logs_and_files import parse_auditd_lines
 from detection.replay import replay_case
 
 
@@ -109,6 +110,23 @@ class TimelineJournaldGapTests(unittest.TestCase):
             self.assertGreaterEqual(report["summary"]["timeline_gaps"], 1)
             self.assertEqual(report["timeline_gaps"][0]["gap_type"], "JOURNAL_SEQUENCE_GAP")
             self.assertEqual(report["timeline_gaps"][0]["missing_events_count"], 3)
+
+    def test_auditd_log_parsing_and_timeline_provenance(self) -> None:
+        raw_audit = (
+            'type=SYSCALL msg=audit(1765884605.123:55): arch=c000003e syscall=59 success=yes exit=0 uid=0 comm="sh" exe="/usr/bin/sh" key="recon"\n'
+            'type=EXECVE msg=audit(1765884605.123:55): argc=3 a0="sh" a1="-c" a2=2F746D702F2E63616368655F757064\n'
+        )
+        events = parse_auditd_lines(raw_audit)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["event_type"], "EXECVE")
+        self.assertEqual(events[0]["audit_key"], "recon")
+        self.assertEqual(events[0]["cmdline"], "sh -c /tmp/.cache_upd")
+
+        tl = build_timeline(logs_and_files_data={"collected_at_utc": "2026-12-16T12:00:00Z", "logs": [], "file_metadata_checks": [], "audit_events": events})
+        a_rows = [r for r in tl if r["source"] == "auditd"]
+        self.assertEqual(len(a_rows), 1)
+        self.assertEqual(a_rows[0]["timestamp_provenance"], "auditd_msg_epoch")
+        self.assertIn("/tmp/.cache_upd", a_rows[0]["summary"])
 
 
 if __name__ == "__main__":

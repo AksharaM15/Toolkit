@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from analysis.host_rules import BAD_COMMAND, RECENT_DAYS, TEMP_EXEC
-from collectors.logs_and_files import collect_logs_and_files
+from collectors.logs_and_files import collect_logs_and_files, parse_auditd_lines
 from collectors.packages import collect_packages
 from collectors.persistence import collect_persistence
 from collectors.stealth import collect_stealth_indicators
@@ -124,6 +124,12 @@ def derive_host_records(artifacts: Path, collected: float) -> None:
                 if AUTH_LINE.search(line) and (stamp := _auth_time(line, collected)):
                     events.append({"timestamp_utc": stamp, "path": f"/var/log/{name}", "line": line[:240]})
     logs["auth_events"] = events[-2000:]
+    audit_events: list[dict[str, Any]] = []
+    for name in ("audit.log.1", "audit.log"):
+        alog = artifacts / "host" / "var" / "log" / "audit" / name
+        if alog.is_file():
+            audit_events.extend(parse_auditd_lines(alog.read_text(encoding="utf-8", errors="replace"), path=f"/var/log/audit/{name}"))
+    logs["audit_events"] = audit_events[-2000:]
 
     for rel, payload in results.items():
         payload["collected_at_utc"] = _iso(collected)
