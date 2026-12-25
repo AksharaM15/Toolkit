@@ -9,7 +9,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-#define FILE_CAP (4U * 1024U * 1024U)
+#define FILE_CAP (16U * 1024U * 1024U)
 #define MAX_COPIES 4000
 #define MAX_INDEX 100000
 #define INDEX_PER_ROOT 8000 /* one flooded folder must not hide the others */
@@ -129,7 +129,7 @@ int tk_collect_files(tk_bundle_t *bundle, const char *impact_level) {
         "/var/log/auth.log.1", "/var/log/secure", "/var/log/audit/audit.log",
         "/var/log/audit/audit.log.1", "/etc/hosts", "/etc/resolv.conf",
         "/etc/nsswitch.conf", "/var/lib/dpkg/status", "/var/lib/rpm/rpmdb.sqlite",
-        "/lib/apk/db/installed", "/var/www"};
+        "/usr/lib/sysimage/rpm/rpmdb.sqlite", "/lib/apk/db/installed", "/var/www"};
     static const char *const index_paths[] = {
         "/etc", "/tmp", "/var/tmp", "/dev/shm", "/usr/local/bin", "/usr/local/sbin",
         "/usr/bin", "/usr/sbin", "/var/www", "/opt", "/root", "/home"};

@@ -102,6 +102,22 @@ class TestSigmaYamlAndAttackStix(unittest.TestCase):
             self.assertEqual(res["matched_rules_count"], 3)
             self.assertEqual(len(res["findings"]), 3)
 
+    def test_sigma_keyword_selection_name_and_numeric_keyword(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            td = Path(tmpdir)
+            (td / "kw_import.yml").write_text(
+                "title: Keyword named import\nid: s-imp\ndetection:\n  import:\n    CommandLine|contains: import\n  condition: import\n",
+                encoding="utf-8",
+            )
+            (td / "kw_num.yml").write_text(
+                "title: Numeric keyword list\nid: s-num\ndetection:\n  keywords:\n    - 4444\n  condition: keywords\n",
+                encoding="utf-8",
+            )
+            events = [{"cmdline": "import os; connect 4444", "_artifact_path": "logs/audit_events"}]
+            res = evaluate_community_rules(events, td)
+            self.assertEqual(res["matched_rules_count"], 2)
+            self.assertEqual(res["unsupported_count"], 0)
+
     def test_load_attack_stix_bundle(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             stix_path = Path(tmpdir) / "enterprise-attack.json"

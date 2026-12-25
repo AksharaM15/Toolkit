@@ -55,7 +55,7 @@ test-helpers: $(PTRACE_BIN) $(PRELOAD_SO) $(DELPROBE_BIN)
 
 $(PTRACE_BIN): tests/ptrace_write_audit.c
 	@mkdir -p bin
-	$(CC) $(CFLAGS) $< -o $@
+	$(CC) $(CFLAGS) -static $< -o $@
 
 $(PRELOAD_SO): tests/fake_l3_preload.c
 	@mkdir -p bin

@@ -47,6 +47,19 @@ class PackageRpmTests(unittest.TestCase):
             self.assertEqual({p["package"] for p in out["apk_packages"]}, {"busybox", "musl"})
             self.assertEqual(out["pacman_packages"][0]["package"], "bash")
 
+    def test_collect_packages_fedora_sysimage_rpm_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fed_dir = root / "usr" / "lib" / "sysimage" / "rpm"
+            fed_dir.mkdir(parents=True, exist_ok=True)
+            with sqlite3.connect(fed_dir / "rpmdb.sqlite") as conn:
+                conn.execute('CREATE TABLE "Name" (key BLOB, hnum INTEGER)')
+                conn.execute('INSERT INTO "Name" VALUES (?, ?)', (b"systemd\x00", 1))
+                conn.commit()
+            out = collect_packages(root, verify_dpkg_hashes=False)
+            self.assertEqual(out["summary"]["rpm_packages_parsed"], 1)
+            self.assertEqual(out["rpm_packages"][0]["package"], "systemd")
+
 
 if __name__ == "__main__":
     unittest.main()

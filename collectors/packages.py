@@ -257,6 +257,8 @@ def collect_packages(
     dpkg_status = root / "var/lib/dpkg/status"
     dpkg_info = root / "var/lib/dpkg/info"
     rpm_sqlite = root / "var/lib/rpm/rpmdb.sqlite"
+    if not rpm_sqlite.is_file() and (root / "usr/lib/sysimage/rpm/rpmdb.sqlite").is_file():
+        rpm_sqlite = root / "usr/lib/sysimage/rpm/rpmdb.sqlite"
     rpm_bdb = root / "var/lib/rpm/Packages"
     apk_installed = root / "lib/apk/db/installed"
     pacman_local = root / "var/lib/pacman/local"

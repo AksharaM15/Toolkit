@@ -183,7 +183,7 @@ def _value_matches(actual: Any, expected: Any, modifiers: list[str]) -> bool:
 
 def _selection_matches(event: dict[str, Any], selection: Any) -> bool:
     if isinstance(selection, list):
-        # In Sigma, a list of dicts is OR across elements (or plain string keyword search).
+        # In Sigma, a list of dicts is OR across elements (or plain string/number keyword search).
         haystack = " ".join(
             str(event.get(k) or "")
             for k in ("cmdline", "content", "line", "MESSAGE", "message", "summary", "path", "exe_path")
@@ -191,7 +191,7 @@ def _selection_matches(event: dict[str, Any], selection: Any) -> bool:
         for elem in selection:
             if isinstance(elem, dict) and _selection_matches(event, elem):
                 return True
-            if isinstance(elem, str) and _value_matches(haystack, elem, ["contains"]):
+            if isinstance(elem, (str, int, float)) and _value_matches(haystack, str(elem), ["contains"]):
                 return True
         return False
     if not isinstance(selection, dict):
@@ -240,8 +240,19 @@ def _condition_matches(condition: str, matched: dict[str, bool]) -> bool:
     normalized = re.sub(r"\bAND\b", "and", expanded, flags=re.IGNORECASE)
     normalized = re.sub(r"\bOR\b", "or", normalized, flags=re.IGNORECASE)
     normalized = re.sub(r"\bNOT\b", "not", normalized, flags=re.IGNORECASE)
+    # Rename selection tokens so Sigma names matching Python keywords (e.g. `import`) parse safely.
+    safe_map = {name: f"__sig_sel_{idx}__" for idx, name in enumerate(matched.keys())}
+    safe_matched = {safe_map[name]: val for name, val in matched.items()}
+
+    def _alias_token(match: re.Match[str]) -> str:
+        tok = match.group(0)
+        if tok in safe_map:
+            return safe_map[tok]
+        return tok
+
+    ast_expr = re.sub(r"\b[A-Za-z_][A-Za-z0-9_]*\b", _alias_token, normalized)
     try:
-        tree = ast.parse(normalized, mode="eval")
+        tree = ast.parse(ast_expr, mode="eval")
     except SyntaxError as exc:
         raise RuleFormatError(f"invalid condition {condition!r}") from exc
 
@@ -250,8 +261,8 @@ def _condition_matches(condition: str, matched: dict[str, bool]) -> bool:
             return visit(node.body)
         if isinstance(node, ast.Constant) and isinstance(node.value, bool):
             return node.value
-        if isinstance(node, ast.Name) and node.id in matched:
-            return matched[node.id]
+        if isinstance(node, ast.Name) and node.id in safe_matched:
+            return safe_matched[node.id]
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
             return not visit(node.operand)
         if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.And):
@@ -282,7 +293,7 @@ def validate_rule_support(rule: dict[str, Any]) -> None:
             for elem in sel:
                 if isinstance(elem, dict):
                     check_sel(elem)
-                elif not isinstance(elem, str):
+                elif not isinstance(elem, (str, int, float)):
                     raise RuleUnsupportedError(f"selection list element {type(elem).__name__} is unsupported")
             return
         if not isinstance(sel, dict):
