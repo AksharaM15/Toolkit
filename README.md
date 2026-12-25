@@ -127,7 +127,7 @@ toolkit doctor
 | `toolkit process-tree CASE` | Show flagged processes pinned above the full parent-child hierarchy |
 | `toolkit timeline CASE` | Print unified UTC timeline + `timestamp_provenance` (`--journal FILE`, `--gaps`, `--json`) |
 | `toolkit diff BASELINE CURRENT` | Compare baseline vs current `.tar`/directory (`--format text\|json`) |
-| `toolkit baseline record\|report` | Track sequential host collections in SQLite & report drift / pre-existing compromises |
+| `toolkit baseline record\|report` | Track sequential host collections in SQLite (reboots, missed runs, RSS/elapsed, drift triage) |
 | `toolkit replay CASE` | Deterministic offline Sigma/YARA/host-rule/correlation replay (`--output out.json`) |
 | `toolkit tui CASE` | Launch 4-screen colorized TUI (`1–4` tabs, `w` open HTML report, `c` open BSA cert, `q` quit) |
 | `toolkit report CASE --format html --output r.html --open` | Render print-ready white CSP-hardened HTML/MD/JSON report & open in browser |
@@ -187,13 +187,16 @@ python3 -m unittest discover -s tests -p "test_member1_e2e.py" -v
 ```
 Runs all 53 unit, line-scoped YARA, host-rule, offline-derivation, safe-tar, remote-packaging, adversarial C collector, parser fuzzing, baseline-diff, tamper-detection, and end-to-end CLI tests (matching `.github/workflows/tests.yml`).
 
-### Step 6 — End-to-End 6-Area Evaluation & Disposable VM Lab
-Run all six reproducible validation tracks (isolated `ubuntu:24.04` multi-stage attack reconstruction, live `abuse.ch`/MISP + `ignored_ips`, 4 custody tamper scenarios, official MITRE ATT&CK STIX + 20 unmodified SigmaHQ Linux rules, 3-run SQLite host baselining + dirty initial baseline, and raw `journalctl -o json` provenance & gap analysis):
+### Step 6 — End-to-End Evaluation, Cross-Distro Matrix & Full VM Lab
+Run the 6-area evaluation, 5-distro validation, pinned 211-rule SigmaHQ + `pySigma` reference comparison, and 25-scenario ATT&CK emulation:
 ```bash
-python3 lab/run_evaluation.py          # live fetch into /tmp/toolkit-eval
-python3 lab/run_evaluation.py --offline # reuse cached feeds
+python3 lab/run_evaluation.py              # 6-area evaluation (live feeds -> /tmp/toolkit-eval)
+python3 lab/validate_cross_distro.py       # Ubuntu, Debian, Fedora, Alpine & Arch host parity + ptrace
+python3 lab/validate_sigma_pinned.py       # Pinned 211 SigmaHQ Linux rules vs pySigma reference
+python3 lab/emulate_25_attacks.py          # 25 ATT&CK scenarios + clean negative control
+./lab/setup_ubuntu_vm.sh                   # Boot real Ubuntu 24.04 KVM VM (sshd, auditd, cron, journald)
 ```
-See verified metrics, hashes, and test matrices in [docs/evaluation-report.md](docs/evaluation-report.md).
+See observed outputs and open gaps in [docs/evaluation-report.md](docs/evaluation-report.md), [docs/cross-distro-matrix.md](docs/cross-distro-matrix.md), [docs/sigma-pinned-validation.md](docs/sigma-pinned-validation.md), and [docs/attack-emulation-25.md](docs/attack-emulation-25.md). Hourly continuous collection units live in [deploy/systemd/toolkit-baseline.timer](deploy/systemd/toolkit-baseline.timer) and [deploy/systemd/toolkit-baseline.service](deploy/systemd/toolkit-baseline.service).
 
 For standalone host VM compromise tiers (modify `/etc/cron.d`, `/etc/systemd/system`, `/var/log/auth.log`, `/root/.ssh/authorized_keys`, or `/etc/ld.so.preload`; refuse without `--confirm-lab-vm`):
 ```bash
@@ -210,6 +213,6 @@ sudo toolkit lab run-tier 1 --confirm-lab-vm --cleanup
 
 ## 6. Architecture Docs & Contributors
 
-- **Deep-Dive Docs:** [docs/architecture.md](docs/architecture.md) · [docs/threat-model.md](docs/threat-model.md) · [docs/evidence-format.md](docs/evidence-format.md) · [docs/kernel-compat-and-fallbacks.md](docs/kernel-compat-and-fallbacks.md) · [docs/evaluation-report.md](docs/evaluation-report.md) · [docs/limitations.md](docs/limitations.md) · [PATCH_NOTES.md](PATCH_NOTES.md)
+- **Deep-Dive Docs:** [docs/architecture.md](docs/architecture.md) · [docs/threat-model.md](docs/threat-model.md) · [docs/evidence-format.md](docs/evidence-format.md) · [docs/kernel-compat-and-fallbacks.md](docs/kernel-compat-and-fallbacks.md) · [docs/evaluation-report.md](docs/evaluation-report.md) · [docs/cross-distro-matrix.md](docs/cross-distro-matrix.md) · [docs/sigma-pinned-validation.md](docs/sigma-pinned-validation.md) · [docs/attack-emulation-25.md](docs/attack-emulation-25.md) · [docs/limitations.md](docs/limitations.md) · [PATCH_NOTES.md](PATCH_NOTES.md)
 - **Project:** `toolkit` — Linux Host Forensics and Triage Toolkit for Compromised Servers
 - **Contributors:** Akshar Maheshwari · Om Chandra · Tusar Jha
