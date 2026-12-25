@@ -30,6 +30,23 @@ class PackageRpmTests(unittest.TestCase):
             kinds = {d["kind"] for d in out["databases"]}
             self.assertIn("rpm_sqlite", kinds)
 
+    def test_collect_packages_parses_apk_and_pacman(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            apk_dir = root / "lib" / "apk" / "db"
+            apk_dir.mkdir(parents=True, exist_ok=True)
+            (apk_dir / "installed").write_text("P:busybox\nV:1.36.1-r1\nA:x86_64\n\nP:musl\nV:1.2.4\n\n", encoding="utf-8")
+
+            pac_dir = root / "var" / "lib" / "pacman" / "local" / "bash-5.2-1"
+            pac_dir.mkdir(parents=True, exist_ok=True)
+            (pac_dir / "desc").write_text("%NAME%\nbash\n\n%VERSION%\n5.2-1\n", encoding="utf-8")
+
+            out = collect_packages(root, verify_dpkg_hashes=False)
+            self.assertEqual(out["summary"]["apk_packages_parsed"], 2)
+            self.assertEqual(out["summary"]["pacman_packages_parsed"], 1)
+            self.assertEqual({p["package"] for p in out["apk_packages"]}, {"busybox", "musl"})
+            self.assertEqual(out["pacman_packages"][0]["package"], "bash")
+
 
 if __name__ == "__main__":
     unittest.main()

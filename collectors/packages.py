@@ -188,18 +188,83 @@ def _parse_rpm_sqlite(rpm_sqlite: Path) -> list[dict[str, str]]:
     return packages
 
 
+def _parse_apk_installed(apk_installed: Path) -> list[dict[str, str]]:
+    """Extract installed Alpine APK packages strictly read-only from /lib/apk/db/installed."""
+    if not apk_installed.is_file():
+        return []
+    packages: list[dict[str, str]] = []
+    current: dict[str, str] = {}
+    try:
+        with open(apk_installed, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                s = line.rstrip("\n")
+                if not s:
+                    if current.get("package"):
+                        current["format"] = "apk"
+                        packages.append(current)
+                    current = {}
+                    continue
+                if s.startswith("P:"):
+                    current["package"] = s[2:].strip()
+                elif s.startswith("V:"):
+                    current["version"] = s[2:].strip()
+                elif s.startswith("A:"):
+                    current["architecture"] = s[2:].strip()
+        if current.get("package"):
+            current["format"] = "apk"
+            packages.append(current)
+    except OSError:
+        pass
+    return packages
+
+
+def _parse_pacman_local(pacman_local: Path) -> list[dict[str, str]]:
+    """Extract Arch Linux installed packages strictly read-only from /var/lib/pacman/local/*/desc."""
+    if not pacman_local.is_dir():
+        return []
+    packages: list[dict[str, str]] = []
+    try:
+        for entry in sorted(pacman_local.iterdir()):
+            if not entry.is_dir():
+                continue
+            desc = entry / "desc"
+            if not desc.is_file():
+                continue
+            name = ""
+            ver = ""
+            section = ""
+            for line in desc.read_text(encoding="utf-8", errors="replace").splitlines():
+                s = line.strip()
+                if s.startswith("%") and s.endswith("%"):
+                    section = s
+                elif s:
+                    if section == "%NAME%" and not name:
+                        name = s
+                    elif section == "%VERSION%" and not ver:
+                        ver = s
+            if name:
+                packages.append({"package": name, "version": ver, "format": "pacman"})
+    except OSError:
+        pass
+    return packages
+
+
 def collect_packages(
     root_path: str | Path = "/", verify_dpkg_hashes: bool = True
 ) -> dict[str, Any]:
-    """Collect package database state and integrity checks for dpkg and rpm."""
+    """Collect package database state and integrity checks for dpkg, rpm, apk, and pacman."""
     root = Path(root_path)
     dpkg_status = root / "var/lib/dpkg/status"
     dpkg_info = root / "var/lib/dpkg/info"
     rpm_sqlite = root / "var/lib/rpm/rpmdb.sqlite"
     rpm_bdb = root / "var/lib/rpm/Packages"
+    apk_installed = root / "lib/apk/db/installed"
+    pacman_local = root / "var/lib/pacman/local"
 
     dpkg_pkgs = _parse_dpkg_status(dpkg_status)
     rpm_pkgs = _parse_rpm_sqlite(rpm_sqlite)
+    apk_pkgs = _parse_apk_installed(apk_installed)
+    pacman_pkgs = _parse_pacman_local(pacman_local)
     dpkg_mismatches = _verify_dpkg_md5sums(root, dpkg_info) if verify_dpkg_hashes else []
 
     db_records: list[dict[str, Any]] = []
@@ -207,6 +272,7 @@ def collect_packages(
         ("dpkg_status", dpkg_status),
         ("rpm_sqlite", rpm_sqlite),
         ("rpm_bdb", rpm_bdb),
+        ("apk_installed", apk_installed),
     ]:
         digest, status, consistency, impact_level = _sha256_regular_file(db_path)
         if status != "MISSING":
@@ -232,10 +298,14 @@ def collect_packages(
             "package_databases_found": len(db_records),
             "dpkg_packages_parsed": len(dpkg_pkgs),
             "rpm_packages_parsed": len(rpm_pkgs),
+            "apk_packages_parsed": len(apk_pkgs),
+            "pacman_packages_parsed": len(pacman_pkgs),
             "dpkg_md5_mismatches": len(dpkg_mismatches),
         },
         "databases": db_records,
         "dpkg_packages": dpkg_pkgs,
         "rpm_packages": rpm_pkgs,
+        "apk_packages": apk_pkgs,
+        "pacman_packages": pacman_pkgs,
         "dpkg_md5_mismatches": dpkg_mismatches,
     }

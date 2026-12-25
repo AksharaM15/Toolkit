@@ -129,7 +129,7 @@ int tk_collect_files(tk_bundle_t *bundle, const char *impact_level) {
         "/var/log/auth.log.1", "/var/log/secure", "/var/log/audit/audit.log",
         "/var/log/audit/audit.log.1", "/etc/hosts", "/etc/resolv.conf",
         "/etc/nsswitch.conf", "/var/lib/dpkg/status", "/var/lib/rpm/rpmdb.sqlite",
-        "/var/www"};
+        "/lib/apk/db/installed", "/var/www"};
     static const char *const index_paths[] = {
         "/etc", "/tmp", "/var/tmp", "/dev/shm", "/usr/local/bin", "/usr/local/sbin",
         "/usr/bin", "/usr/sbin", "/var/www", "/opt", "/root", "/home"};
