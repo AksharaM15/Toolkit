@@ -4,8 +4,21 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+
+def _iso_epoch(ts: str | None) -> float | None:
+    if not ts:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except ValueError:
+        return None
 
 
 class EvidenceStore:
@@ -78,11 +91,18 @@ class EvidenceStore:
                     sockets_count INTEGER NOT NULL,
                     persistence_count INTEGER NOT NULL,
                     findings_count INTEGER NOT NULL,
+                    elapsed_ms INTEGER NOT NULL DEFAULT 0,
+                    rss_kb INTEGER NOT NULL DEFAULT 0,
+                    bundle_bytes INTEGER NOT NULL DEFAULT 0,
                     snapshot_json TEXT NOT NULL,
                     findings_summary_json TEXT NOT NULL
                 );
                 """
             )
+            existing_cols = {r[1] for r in self.conn.execute("PRAGMA table_info(baseline_collections)").fetchall()}
+            for col in ("elapsed_ms", "rss_kb", "bundle_bytes"):
+                if col not in existing_cols:
+                    self.conn.execute(f"ALTER TABLE baseline_collections ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0")
 
     def ingest_custody_events(self, events: list[dict[str, Any]]) -> int:
         """Insert a list of custody event dicts; returns number of rows inserted."""
@@ -273,6 +293,9 @@ class EvidenceStore:
         snapshot: dict[str, Any],
         report: dict[str, Any],
         collected_at_utc: str | None = None,
+        elapsed_ms: int = 0,
+        rss_kb: int = 0,
+        bundle_bytes: int = 0,
     ) -> int:
         """Record a normalized host collection run for longitudinal multi-collection trend comparison."""
         host = report.get("host_info") or {}
@@ -303,8 +326,9 @@ class EvidenceStore:
                 INSERT INTO baseline_collections (
                     case_id, hostname, boot_id, collected_at_utc, overall_verdict,
                     overall_risk_score, processes_count, sockets_count,
-                    persistence_count, findings_count, snapshot_json, findings_summary_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    persistence_count, findings_count, elapsed_ms, rss_kb, bundle_bytes,
+                    snapshot_json, findings_summary_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     case_id,
@@ -317,14 +341,21 @@ class EvidenceStore:
                     sock_count,
                     pers_count,
                     len(f_summary),
+                    int(elapsed_ms),
+                    int(rss_kb),
+                    int(bundle_bytes),
                     json.dumps(snapshot, sort_keys=True, ensure_ascii=False),
                     json.dumps(f_summary, sort_keys=True, ensure_ascii=False),
                 ),
             )
             return int(cur.lastrowid or 0)
 
-    def generate_baseline_trend_report(self, hostname: str | None = None) -> dict[str, Any]:
-        """Compare sequential collections stored in SQLite, flagging pre-existing compromises."""
+    def generate_baseline_trend_report(
+        self,
+        hostname: str | None = None,
+        expected_interval_seconds: int = 3600,
+    ) -> dict[str, Any]:
+        """Compare sequential collections stored in SQLite, flagging reboots, missed runs, resource use & suspicious drift."""
         from analysis.diff import diff_snapshots
 
         if hostname:
@@ -337,6 +368,8 @@ class EvidenceStore:
         rows = [dict(r) for r in cur.fetchall()]
         runs: list[dict[str, Any]] = []
         transitions: list[dict[str, Any]] = []
+        reboots_detected = 0
+        missed_collections_total = 0
 
         for idx, row in enumerate(rows, start=1):
             f_list = json.loads(row["findings_summary_json"])
@@ -345,6 +378,7 @@ class EvidenceStore:
                 "collection_id": row["id"],
                 "case_id": row["case_id"],
                 "hostname": row["hostname"],
+                "boot_id": row.get("boot_id") or "",
                 "collected_at_utc": row["collected_at_utc"],
                 "overall_verdict": row["overall_verdict"],
                 "overall_risk_score": row["overall_risk_score"],
@@ -352,6 +386,11 @@ class EvidenceStore:
                 "sockets_count": row["sockets_count"],
                 "persistence_count": row["persistence_count"],
                 "findings_count": row["findings_count"],
+                "resources": {
+                    "elapsed_ms": row.get("elapsed_ms", 0),
+                    "rss_kb": row.get("rss_kb", 0),
+                    "bundle_bytes": row.get("bundle_bytes", 0),
+                },
                 "findings": f_list,
             })
 
@@ -361,14 +400,54 @@ class EvidenceStore:
             delta = diff_snapshots(prev_snap, curr_snap)
             prev_keys = {(f["id"], f["target"]) for f in runs[i - 1]["findings"]}
             curr_keys = {(f["id"], f["target"]) for f in runs[i]["findings"]}
+            new_f = [{"id": k[0], "target": k[1]} for k in sorted(curr_keys - prev_keys)]
+            res_f = [{"id": k[0], "target": k[1]} for k in sorted(prev_keys - curr_keys)]
+
+            prev_boot = runs[i - 1]["boot_id"]
+            curr_boot = runs[i]["boot_id"]
+            rebooted = bool(prev_boot and curr_boot and prev_boot != curr_boot)
+            if rebooted:
+                reboots_detected += 1
+
+            ep_prev = _iso_epoch(runs[i - 1]["collected_at_utc"])
+            ep_curr = _iso_epoch(runs[i]["collected_at_utc"])
+            gap_s = int(ep_curr - ep_prev) if (ep_prev is not None and ep_curr is not None) else None
+            missed = 0
+            if gap_s is not None and expected_interval_seconds > 0 and gap_s > int(expected_interval_seconds * 1.5):
+                missed = max(1, round(gap_s / expected_interval_seconds) - 1)
+                missed_collections_total += missed
+
+            susp_procs = [p for p in delta["process_changes"] if p.get("suspicious")]
+            sm = delta["summary"]
+            if new_f or sm["persistence_changes"] > 0 or sm["users_changes"] > 0 or sm["crossview_changes"] > 0 or susp_procs:
+                classification = "SUSPICIOUS_DRIFT"
+                rationale = (
+                    "Escalated: detected new findings, persistence/service/user additions, cross-view discrepancy, "
+                    "or suspicious (/tmp, deleted, stealth) executable change."
+                )
+            elif any(sm.values()):
+                classification = "NORMAL_OPERATIONAL_DRIFT"
+                rationale = (
+                    "Benign churn: standard process/ephemeral socket/metadata shifts without persistence hooks, "
+                    "new privileged users, cross-view tampering, or untrusted binaries."
+                )
+            else:
+                classification = "UNCHANGED"
+                rationale = "No host state differences observed across compared domains."
+
             transitions.append({
                 "from_case": runs[i - 1]["case_id"],
                 "to_case": runs[i]["case_id"],
                 "risk_score_delta": runs[i]["overall_risk_score"] - runs[i - 1]["overall_risk_score"],
+                "reboot_detected": rebooted,
+                "gap_seconds": gap_s,
+                "missed_intervals": missed,
+                "classification": classification,
+                "triage_rationale": rationale,
                 "diff_summary": delta["summary"],
                 "diff_details": delta,
-                "new_findings": [{"id": k[0], "target": k[1]} for k in sorted(curr_keys - prev_keys)],
-                "resolved_findings": [{"id": k[0], "target": k[1]} for k in sorted(prev_keys - curr_keys)],
+                "new_findings": new_f,
+                "resolved_findings": res_f,
             })
 
         pre_existing_suspicious = False
@@ -381,6 +460,8 @@ class EvidenceStore:
 
         return {
             "collections_count": len(runs),
+            "reboots_detected": reboots_detected,
+            "missed_collections_total": missed_collections_total,
             "pre_existing_compromise_in_baseline": pre_existing_suspicious,
             "pre_existing_baseline_findings": pre_existing_items,
             "runs": runs,

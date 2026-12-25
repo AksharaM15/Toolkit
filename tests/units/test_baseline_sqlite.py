@@ -36,6 +36,10 @@ class TestLongitudinalBaselineStore(unittest.TestCase):
                         {"path": "/etc/cron.d/preexisting", "sha256": "aaa"},
                         {"path": "/etc/systemd/system/evil.service", "sha256": "bbb"},
                     ]},
+                    "users": [
+                        {"username": "root", "uid": "0", "shell": "/bin/bash"},
+                        {"username": "backdoor0", "uid": "0", "shell": "/bin/sh"},
+                    ],
                     "processes": [
                         {"pid": 1, "comm": "systemd", "exe_path": "/sbin/init", "flags": {}},
                         {"pid": 222, "comm": "agent", "exe_path": "/tmp/agent", "flags": {"exec_from_tmp_or_shm": True}},
@@ -46,7 +50,7 @@ class TestLongitudinalBaselineStore(unittest.TestCase):
                     "case_id": "run-2-escalation",
                     "overall_verdict": "CRITICAL RISK",
                     "overall_risk_score": 98,
-                    "host_info": {"hostname": "vm-01", "boot_id": "b1", "collected_at_utc": "2026-12-20T02:00:00Z"},
+                    "host_info": {"hostname": "vm-01", "boot_id": "b1", "collected_at_utc": "2026-12-20T04:00:00Z"},
                     "ranked_findings": [
                         {"id": "M3-SIGMA-PERSIST-001", "severity": "HIGH", "display_path": "/etc/cron.d/preexisting"},
                         {"id": "CHAIN-PROC-SOCK-PERSIST", "severity": "CRITICAL", "display_path": "/tmp/agent"},
@@ -54,6 +58,7 @@ class TestLongitudinalBaselineStore(unittest.TestCase):
                 }
                 snap3 = {
                     "persistence": snap2["persistence"],
+                    "users": snap2["users"],
                     "processes": snap2["processes"],
                     "sockets": [],
                 }
@@ -61,22 +66,27 @@ class TestLongitudinalBaselineStore(unittest.TestCase):
                     "case_id": "run-3-contained",
                     "overall_verdict": "HIGH RISK",
                     "overall_risk_score": 90,
-                    "host_info": {"hostname": "vm-01", "boot_id": "b1", "collected_at_utc": "2026-12-20T03:00:00Z"},
+                    "host_info": {"hostname": "vm-01", "boot_id": "b2-reboot", "collected_at_utc": "2026-12-20T05:00:00Z"},
                     "ranked_findings": [{"id": "M3-SIGMA-PERSIST-001", "severity": "HIGH", "display_path": "/etc/cron.d/preexisting"}],
                 }
 
-                store.record_collection_snapshot("run-1-dirty-baseline", snap1, rep1)
-                store.record_collection_snapshot("run-2-escalation", snap2, rep2)
-                store.record_collection_snapshot("run-3-contained", snap3, rep3)
+                store.record_collection_snapshot("run-1-dirty-baseline", snap1, rep1, elapsed_ms=180, rss_kb=12000, bundle_bytes=50000)
+                store.record_collection_snapshot("run-2-escalation", snap2, rep2, elapsed_ms=220, rss_kb=14000, bundle_bytes=65000)
+                store.record_collection_snapshot("run-3-contained", snap3, rep3, elapsed_ms=190, rss_kb=13000, bundle_bytes=62000)
 
                 trend = store.generate_baseline_trend_report("vm-01")
                 self.assertEqual(trend["collections_count"], 3)
                 self.assertTrue(trend["pre_existing_compromise_in_baseline"])
+                self.assertEqual(trend["reboots_detected"], 1)
+                self.assertGreaterEqual(trend["missed_collections_total"], 1)
                 self.assertEqual(trend["pre_existing_baseline_findings"][0]["id"], "M3-SIGMA-PERSIST-001")
                 self.assertEqual(len(trend["transitions"]), 2)
                 self.assertEqual(trend["transitions"][0]["risk_score_delta"], 8)
-                self.assertEqual(trend["transitions"][0]["diff_summary"]["persistence_changes"], 1)
-                self.assertEqual(trend["transitions"][1]["diff_summary"]["socket_changes"], 1)
+                self.assertEqual(trend["transitions"][0]["classification"], "SUSPICIOUS_DRIFT")
+                self.assertEqual(trend["transitions"][0]["diff_summary"]["services_changes"], 1)
+                self.assertEqual(trend["transitions"][0]["diff_summary"]["users_changes"], 2)
+                self.assertTrue(trend["transitions"][1]["reboot_detected"])
+                self.assertEqual(trend["transitions"][1]["classification"], "NORMAL_OPERATIONAL_DRIFT")
             finally:
                 store.close()
 

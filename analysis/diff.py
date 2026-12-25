@@ -60,16 +60,35 @@ def diff_snapshots(
                     "current_sha256": c_item.get("sha256"),
                 })
 
-    base_pkgs = {
-        p["package"]: p
-        for p in (baseline.get("packages") or {}).get("dpkg_packages", [])
-        if p.get("package")
-    }
-    curr_pkgs = {
-        p["package"]: p
-        for p in (current.get("packages") or {}).get("dpkg_packages", [])
-        if p.get("package")
-    }
+    services_changes = [
+        pc for pc in persistence_changes
+        if "/systemd/" in str(pc.get("path", "")) or str(pc.get("path", "")).endswith(".service")
+    ]
+
+    def _collect_all_pkgs(snap: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        pkgs = snap.get("packages") or {}
+        combined: dict[str, dict[str, Any]] = {}
+        for field in ("dpkg_packages", "rpm_packages", "apk_packages", "pacman_packages"):
+            for p in pkgs.get(field, []):
+                if p.get("package"):
+                    combined[f"{p.get('format', field)}:{p['package']}"] = p
+        return combined
+
+    base_pkgs = _collect_all_pkgs(baseline)
+    curr_pkgs = _collect_all_pkgs(current)
+
+    base_users = {u["username"]: u for u in (baseline.get("users") or []) if u.get("username")}
+    curr_users = {u["username"]: u for u in (current.get("users") or []) if u.get("username")}
+    users_changes: list[dict[str, Any]] = []
+    for uname in sorted(set(base_users) | set(curr_users)):
+        bu = base_users.get(uname)
+        cu = curr_users.get(uname)
+        if bu is None and cu is not None:
+            users_changes.append({"username": uname, "change": "ADDED", "uid": cu.get("uid"), "shell": cu.get("shell")})
+        elif cu is None and bu is not None:
+            users_changes.append({"username": uname, "change": "REMOVED", "uid": bu.get("uid")})
+        elif bu != cu:
+            users_changes.append({"username": uname, "change": "MODIFIED", "baseline": bu, "current": cu})
 
     package_changes: list[dict[str, Any]] = []
     for pkg in sorted(set(base_pkgs) | set(curr_pkgs)):
@@ -199,6 +218,8 @@ def diff_snapshots(
     return {
         "summary": {
             "persistence_changes": len(persistence_changes),
+            "services_changes": len(services_changes),
+            "users_changes": len(users_changes),
             "package_changes": len(package_changes),
             "metadata_changes": len(metadata_changes),
             "process_changes": len(process_changes),
@@ -207,6 +228,8 @@ def diff_snapshots(
             "stealth_changes": len(stealth_changes),
         },
         "persistence_changes": persistence_changes,
+        "services_changes": services_changes,
+        "users_changes": users_changes,
         "package_changes": package_changes,
         "metadata_changes": metadata_changes,
         "process_changes": process_changes,
