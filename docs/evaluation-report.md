@@ -1,5 +1,8 @@
 # End-to-End Evaluation Baseline Report (`toolkit`)
 
+> **Evidence class: SYNTHETIC FIXTURES.** `lab/run_evaluation.py` writes log lines, sockets, cron entries and
+> journal timestamps itself. These results are regression tests only, not proof of detection on real activity.
+
 Reproducible validation run covering all six evaluation tracks via [`lab/run_evaluation.py`](../lab/run_evaluation.py).
 
 ## Environment & Reproduction
