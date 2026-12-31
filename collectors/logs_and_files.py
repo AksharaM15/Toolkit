@@ -39,13 +39,18 @@ def parse_auditd_lines(text: str, path: str = "/var/log/audit/audit.log") -> lis
             rec_key,
             {
                 "timestamp_utc": _iso_from_ts(float(epoch_s)),
+                "timestamp_epoch": float(epoch_s),
+                "timestamp_raw": epoch_s,
                 "audit_serial": int(serial),
                 "event_type": ev_type,
+                "record_types": [],
                 "path": path,
                 "line": line[:240],
                 "args": [],
             },
         )
+        if ev_type not in entry["record_types"]:
+            entry["record_types"].append(ev_type)
         kv = dict((k, v1 if v1 != "" else v2) for k, v1, v2 in _AUDIT_KV_RE.findall(line))
         if ev_type != "EXECVE" and entry["event_type"] == "PATH":
             entry["event_type"] = ev_type
@@ -65,6 +70,25 @@ def parse_auditd_lines(text: str, path: str = "/var/log/audit/audit.log") -> lis
                 entry[field_dst] = val
                 if field_src == "key":
                     entry["key"] = str(val)
+        # Preserve useful fields from the other records sharing this audit serial.
+        # `path` continues to mean the source audit log for backwards compatibility.
+        for field_src, field_dst in (
+            ("syscall", "syscall"),
+            ("success", "success"),
+            ("exit", "exit"),
+            ("arch", "arch"),
+            ("name", "file_path"),
+            ("nametype", "name_type"),
+            ("inode", "inode"),
+            ("mode", "mode"),
+            ("terminal", "terminal"),
+            ("res", "result"),
+            ("ses", "session_id"),
+            ("op", "operation"),
+            ("acct", "account"),
+        ):
+            if field_src in kv and field_dst not in entry:
+                entry[field_dst] = kv[field_src]
         if ev_type == "EXECVE":
             argv = [
                 _decode_audit_arg(kv[k])
@@ -81,6 +105,7 @@ def parse_auditd_lines(text: str, path: str = "/var/log/audit/audit.log") -> lis
             entry["cmdline"] = str(entry["exe_path"])
         entry.pop("args", None)
         out.append(entry)
+    out.sort(key=lambda item: (float(item.get("timestamp_epoch") or 0), int(item.get("audit_serial") or 0)))
     return out
 
 
@@ -89,7 +114,11 @@ def _utc_now_iso() -> str:
 
 
 def _iso_from_ts(ts: float) -> str:
-    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    dt = datetime.fromtimestamp(ts, tz=timezone.utc)
+    base = dt.strftime("%Y-%m-%dT%H:%M:%S")
+    if dt.microsecond:
+        base += f".{dt.microsecond:06d}".rstrip("0")
+    return base + "Z"
 
 
 def _safe_lstat(path: Path) -> os.stat_result | None:
