@@ -6,6 +6,7 @@ Runs on the analyst workstation, so local and remote cases behave the same.
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import re
 import tempfile
@@ -125,15 +126,76 @@ def derive_host_records(artifacts: Path, collected: float) -> None:
                     events.append({"timestamp_utc": stamp, "path": f"/var/log/{name}", "line": line[:240]})
     logs["auth_events"] = events[-2000:]
     audit_events: list[dict[str, Any]] = []
+    audit_sources: list[dict[str, Any]] = []
     for name in ("audit.log.1", "audit.log"):
         alog = artifacts / "host" / "var" / "log" / "audit" / name
         if alog.is_file():
-            audit_events.extend(parse_auditd_lines(alog.read_text(encoding="utf-8", errors="replace"), path=f"/var/log/audit/{name}"))
-    logs["audit_events"] = audit_events[-2000:]
+            raw_audit = alog.read_bytes()
+            parsed = parse_auditd_lines(raw_audit.decode("utf-8", errors="replace"), path=f"/var/log/audit/{name}")
+            for event in parsed:
+                event["source_artifact"] = f"host/var/log/audit/{name}"
+            audit_events.extend(parsed)
+            audit_sources.append({
+                "path": f"host/var/log/audit/{name}",
+                "sha256": hashlib.sha256(raw_audit).hexdigest(),
+                "size_bytes": len(raw_audit),
+                "parsed_event_count": len(parsed),
+            })
+
+    # De-duplicate overlapping rotated/current log records by the kernel audit
+    # event identity, then retain the newest events in timestamp order.
+    unique_audit: dict[tuple[str, int], dict[str, Any]] = {}
+    for event in audit_events:
+        identity = (str(event.get("timestamp_raw") or event.get("timestamp_utc") or ""), int(event.get("audit_serial") or 0))
+        unique_audit[identity] = event
+    audit_events = sorted(
+        unique_audit.values(),
+        key=lambda item: (float(item.get("timestamp_epoch") or 0), int(item.get("audit_serial") or 0)),
+    )[-2000:]
+    logs["audit_events"] = audit_events
+    logs["audit_collection"] = {
+        "status": "CAPTURED_WITH_EVENTS" if audit_events else (
+            "CAPTURED_NO_EVENTS" if audit_sources else "NOT_PRESENT_IN_ACQUISITION"
+        ),
+        "source": "raw_host_snapshot",
+        "source_files": audit_sources,
+        "event_count": len(audit_events),
+        "event_timestamp_provenance": "auditd_msg_epoch",
+        "derived_at_utc": _iso(collected),
+    }
+    logs.setdefault("summary", {})["audit_events"] = len(audit_events)
 
     for rel, payload in results.items():
         payload["collected_at_utc"] = _iso(collected)
         out = artifacts / rel
-        if not out.exists():  # keep live results from --include-host-collectors
-            out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        if out.exists():
+            # `--include-host-collectors` writes this file before host snapshot
+            # derivation. Merge auditd data from the acquired raw host files
+            # rather than silently skipping it or replacing live log metadata.
+            if rel == "logs/logs_and_files.json":
+                try:
+                    existing = json.loads(out.read_text(encoding="utf-8"))
+                    if audit_sources:
+                        existing["audit_events"] = payload.get("audit_events", [])
+                        existing["audit_collection"] = payload.get("audit_collection", {})
+                    else:
+                        # Report the absence of raw audit input without erasing
+                        # any audit events that may already be present.
+                        existing.setdefault("audit_collection", {
+                            "status": "NOT_PRESENT_IN_RAW_HOST_SNAPSHOT",
+                            "source": "raw_host_snapshot",
+                            "source_files": [],
+                            "event_count": len(existing.get("audit_events", [])),
+                            "event_timestamp_provenance": "auditd_msg_epoch",
+                            "derived_at_utc": _iso(collected),
+                        })
+                    summary = existing.setdefault("summary", {})
+                    summary["audit_events"] = len(existing.get("audit_events", []))
+                    out.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+                except (OSError, json.JSONDecodeError, TypeError):
+                    # Do not destroy a pre-existing collector artifact if it
+                    # cannot be safely parsed; record the condition separately.
+                    raise RuntimeError(f"Could not safely merge acquired auditd records into {out}")
+            continue
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
