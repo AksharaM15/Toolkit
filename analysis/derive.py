@@ -29,12 +29,22 @@ def _iso(epoch: float) -> str:
     return datetime.fromtimestamp(epoch, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _auth_provenance(line: str) -> str:
+    first = line.split(" ", 1)[0]
+    if first[:4].isdigit() and (first.endswith("Z") or re.search(r"[+-]\d\d:?\d\d$", first)):
+        return "syslog_rfc3339_with_offset"
+    return "syslog_wallclock_naive_utc"
+
+
 def _auth_time(line: str, collected: float) -> str | None:
     """Syslog stamps carry no year or zone: assume UTC and the latest year not in the future."""
     first = line.split(" ", 1)[0]
     try:
         if first[:4].isdigit():
-            return _iso(datetime.fromisoformat(first).timestamp())
+            parsed = datetime.fromisoformat(first.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
         match = SYSLOG_TIME.match(line)
         if not match:
             return None
@@ -123,7 +133,8 @@ def derive_host_records(artifacts: Path, collected: float) -> None:
         if log.is_file():
             for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
                 if AUTH_LINE.search(line) and (stamp := _auth_time(line, collected)):
-                    events.append({"timestamp_utc": stamp, "path": f"/var/log/{name}", "line": line[:240]})
+                    events.append({"timestamp_utc": stamp, "path": f"/var/log/{name}", "line": line[:240],
+                                   "timestamp_provenance": _auth_provenance(line)})
     logs["auth_events"] = events[-2000:]
     audit_events: list[dict[str, Any]] = []
     audit_sources: list[dict[str, Any]] = []
@@ -175,6 +186,13 @@ def derive_host_records(artifacts: Path, collected: float) -> None:
             if rel == "logs/logs_and_files.json":
                 try:
                     existing = json.loads(out.read_text(encoding="utf-8"))
+                    # Records parsed from the raw snapshot must survive the merge.
+                    if payload.get("auth_events"):
+                        existing["auth_events"] = payload["auth_events"]
+                    checks = {c.get("path"): c for c in existing.get("file_metadata_checks", [])}
+                    for check in payload.get("file_metadata_checks", []):
+                        checks.setdefault(check.get("path"), check)
+                    existing["file_metadata_checks"] = list(checks.values())
                     if audit_sources:
                         existing["audit_events"] = payload.get("audit_events", [])
                         existing["audit_collection"] = payload.get("audit_collection", {})
