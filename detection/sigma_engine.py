@@ -54,6 +54,7 @@ _LINUX_FIELD_ALIASES: dict[str, tuple[str, ...]] = {
     "SourcePort": ("local_port", "src_port"),
     "key": ("key", "audit_key"),
     "type": ("event_type", "type"),
+    "name": ("file_path", "name"),
 }
 
 
