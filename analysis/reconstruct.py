@@ -348,7 +348,8 @@ def reconstruct_attack(
             "stage_order": len(stages) + 1,
             "tactic": "Persistence",
             "title": "System Persistence / Binary Replacement",
-            "timestamp_utc": str((susp_pers[0].get("stat") or {}).get("mtime_utc") or ""),
+            # susp_pers is empty when only a package mismatch triggered this stage.
+            "timestamp_utc": str((susp_pers[0].get("stat") or {}).get("mtime_utc") or "") if susp_pers else "",
             "actor": "root/cron/systemd",
             "artifacts": ([str(p.get("path")) for p in susp_pers] + [str(f.get("path")) for f in pkg_mismatches])[:5],
             "mitre_techniques": sorted({t for f in ranked_findings if "PERSIST" in str(f.get("id", "")).upper() or f.get("type") == "PACKAGE_HASH_MISMATCH" for t in extract_technique_ids(f.get("tags"))} or {"T1053.003", "T1543.002"}),
