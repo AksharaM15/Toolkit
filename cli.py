@@ -24,6 +24,7 @@ if str(REPO_ROOT) not in sys.path:
 from analysis.derive import derive_host_records  # noqa: E402
 from analysis.timeline import analyze_timeline_gaps, build_timeline, parse_journald_export  # noqa: E402
 from analysis.diff import diff_snapshots  # noqa: E402
+from collectors.journal import collect_journal  # noqa: E402
 from analysis.ioc_matcher import extract_case_iocs, match_case_iocs  # noqa: E402
 from analysis.risk_and_chains import enrich_and_rank_report, load_allowlist  # noqa: E402
 from collectors import (  # noqa: E402
@@ -341,6 +342,8 @@ def _cmd_local_collect(args: argparse.Namespace) -> int:
             l_path = artifacts_dir / "logs" / "logs_and_files.json"
             l_path.parent.mkdir(parents=True, exist_ok=True)
             l_path.write_text(json.dumps(logs, indent=2), encoding="utf-8")
+            journal_meta = collect_journal(artifacts_dir)
+            print(f"[+] journald export: {journal_meta['status']} ({journal_meta['records']} records)")
         if prof.get("collect_packages", True):
             pkgs = collect_packages("/", verify_dpkg_hashes=bool(prof.get("verify_dpkg_hashes", False)))
             k_path = artifacts_dir / "packages" / "pkg_integrity.json"
@@ -594,7 +597,10 @@ def _cmd_evidence_verify(args: argparse.Namespace) -> int:
         tar_res = verify_tar_against_manifest(bundle_tar, manifest, sig_bytes, pub_key)
         cust_sig = case_path / "custody.sig"
         cust_valid, cust_err = (
-            verify_custody_chain_jsonl(custody_path, sig_path=cust_sig, pub_key_path=pub_key)
+            verify_custody_chain_jsonl(
+                custody_path, sig_path=cust_sig, pub_key_path=pub_key,
+                require_signature=pub_key is not None,
+            )
             if custody_path.is_file()
             else (None, [])
         )
@@ -832,6 +838,9 @@ def _cmd_timeline(args: argparse.Namespace) -> int:
         tl.sort(key=lambda r: (str(r.get("timestamp_utc", "")), str(r.get("source", ""))))
         gaps = analyze_timeline_gaps(tl)
 
+    if getattr(args, "min_gap", None):
+        gaps = analyze_timeline_gaps(tl, min_quiet_gap_seconds=args.min_gap)
+
     if getattr(args, "json", False):
         print(json.dumps({"timeline": tl, "timeline_gaps": gaps}, indent=2, sort_keys=True))
         return 0
@@ -846,6 +855,23 @@ def _cmd_timeline(args: argparse.Namespace) -> int:
     if not tl:
         print("No timeline events recorded in this bundle.")
     return 0
+
+
+def _parse_passwd_users(raw_text: str) -> list[dict[str, Any]]:
+    users: list[dict[str, Any]] = []
+    for ln in raw_text.splitlines():
+        if not ln or ln.startswith("#"):
+            continue
+        parts = ln.split(":")
+        if len(parts) >= 7:
+            users.append({
+                "username": parts[0],
+                "uid": parts[2],
+                "gid": parts[3],
+                "home": parts[5],
+                "shell": parts[6],
+            })
+    return users
 
 
 def _load_snapshot_dir(case_path: Path) -> dict[str, Any]:
@@ -873,6 +899,9 @@ def _load_snapshot_dir(case_path: Path) -> dict[str, Any]:
             p = root_dir / rel
             if p.is_file():
                 snap[key] = [json.loads(ln) for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        passwd_p = root_dir / "host" / "etc" / "passwd"
+        if passwd_p.is_file():
+            snap["users"] = _parse_passwd_users(passwd_p.read_text(encoding="utf-8", errors="replace"))
         if not snap and (src / "bundle.tar").is_file():
             src = src / "bundle.tar"
     if src.is_file() and src.suffix.lower() in (".tar", ".gz", ".tgz"):
@@ -883,7 +912,11 @@ def _load_snapshot_dir(case_path: Path) -> dict[str, Any]:
                 if not member.isfile():
                     continue
                 name = member.name.lstrip("./")
-                if name in rel_lookup:
+                if name == "host/etc/passwd":
+                    raw_f = tf.extractfile(member)
+                    if raw_f is not None:
+                        snap["users"] = _parse_passwd_users(raw_f.read(2 * 1024 * 1024).decode("utf-8", errors="replace"))
+                elif name in rel_lookup:
                     key, is_jsonl = rel_lookup[name]
                     raw_f = tf.extractfile(member)
                     if raw_f is None:
@@ -897,20 +930,35 @@ def _load_snapshot_dir(case_path: Path) -> dict[str, Any]:
 
 
 def _cmd_baseline_record(args: argparse.Namespace) -> int:
+    import resource
+    t0 = time.monotonic()
     case_path = Path(args.case)
     report = _load_replay(args)
     snap = _load_snapshot_dir(case_path)
+    elapsed_ms = int((time.monotonic() - t0) * 1000)
+    rss_kb = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+    bundle_tar = case_path / "bundle.tar"
+    bundle_bytes = bundle_tar.stat().st_size if bundle_tar.is_file() else 0
     store = EvidenceStore(args.db)
     try:
         cid = store.record_collection_snapshot(
             case_id=str(report.get("case_id") or case_path.name),
             snapshot=snap,
             report=report,
-            collected_at_utc=getattr(args, "timestamp", None),
+            elapsed_ms=elapsed_ms,
+            rss_kb=rss_kb,
+            bundle_bytes=bundle_bytes,
         )
     finally:
         store.close()
-    print(json.dumps({"recorded_collection_id": cid, "case_id": report.get("case_id"), "db": str(args.db)}, indent=2))
+    print(json.dumps({
+        "recorded_collection_id": cid,
+        "case_id": report.get("case_id"),
+        "db": str(args.db),
+        "elapsed_ms": elapsed_ms,
+        "rss_kb": rss_kb,
+        "bundle_bytes": bundle_bytes,
+    }, indent=2))
     return 0
 
 
@@ -927,18 +975,22 @@ def _cmd_baseline_report(args: argparse.Namespace) -> int:
             "# Longitudinal Historical Baseline & Trend Report",
             "",
             f"- Collections recorded: {trend['collections_count']}",
+            f"- Reboots detected (`boot_id` shifts): {trend.get('reboots_detected', 0)}",
+            f"- Missed scheduled intervals: {trend.get('missed_collections_total', 0)}",
             f"- Pre-existing compromise in initial baseline: {trend['pre_existing_compromise_in_baseline']}",
             "",
             "## Collection Runs",
             "",
-            "| Run | Case ID | Collected (UTC) | Verdict | Risk Score | Procs | Sockets | Persistence | Findings |",
-            "|---|---|---|---|---|---|---|---|---|",
+            "| Run | Case ID | Collected (UTC) | Verdict | Risk Score | Procs | Sockets | Persistence | Findings | RSS KB | Elapsed ms |",
+            "|---|---|---|---|---|---|---|---|---|---|---|",
         ]
         for r in trend["runs"]:
+            res = r.get("resources") or {}
             lines.append(
                 f"| #{r['run_index']} | `{r['case_id']}` | `{r['collected_at_utc']}` | "
                 f"{r['overall_verdict']} | {r['overall_risk_score']}/100 | {r['processes_count']} | "
-                f"{r['sockets_count']} | {r['persistence_count']} | {r['findings_count']} |"
+                f"{r['sockets_count']} | {r['persistence_count']} | {r['findings_count']} | "
+                f"{res.get('rss_kb', 0)} | {res.get('elapsed_ms', 0)} |"
             )
         if trend["pre_existing_compromise_in_baseline"]:
             lines.extend(["", "## Pre-Existing Baseline Alerts (Present in Run #1)", ""])
@@ -946,7 +998,13 @@ def _cmd_baseline_report(args: argparse.Namespace) -> int:
                 lines.append(f"- **[{f['severity']}] {f['id']}** on `{f['target']}`")
         lines.extend(["", "## Sequential Drift Across Collections", ""])
         for tr in trend["transitions"]:
-            lines.append(f"### `{tr['from_case']}` -> `{tr['to_case']}` (Risk Delta: `{tr['risk_score_delta']:+d}`)")
+            lines.append(
+                f"### `{tr['from_case']}` -> `{tr['to_case']}` "
+                f"[{tr.get('classification', 'UNKNOWN')}] (Risk Delta: `{tr['risk_score_delta']:+d}`, "
+                f"Reboot: `{tr.get('reboot_detected', False)}`, Missed Intervals: `{tr.get('missed_intervals', 0)}`)"
+            )
+            if tr.get("triage_rationale"):
+                lines.append(f"- Rationale: {tr['triage_rationale']}")
             for k, v in sorted(tr["diff_summary"].items()):
                 lines.append(f"- `{k}`: {v}")
             for nf in tr["new_findings"]:
@@ -1227,6 +1285,7 @@ def build_parser() -> argparse.ArgumentParser:
             sp.add_argument("--journal", help="Optional raw `journalctl -o json` export file")
             sp.add_argument("--gaps", action="store_true", default=True, help="Show missing-event and provenance gap analysis")
             sp.add_argument("--json", action="store_true", help="Emit timeline + provenance + gaps as JSON")
+            sp.add_argument("--min-gap", type=int, help="Quiet-window threshold in seconds (default 900)")
         sp.set_defaults(func=fn)
 
     rc_sp = sub.add_parser("reconstruct")
@@ -1277,7 +1336,6 @@ def build_parser() -> argparse.ArgumentParser:
     bl_rec.add_argument("--db", required=True, help="Longitudinal SQLite database path")
     bl_rec.add_argument("--allowlist")
     bl_rec.add_argument("--ioc-feed")
-    bl_rec.add_argument("--timestamp")
     bl_rec.set_defaults(func=_cmd_baseline_record)
     bl_rep = bl_sub.add_parser("report")
     bl_rep.add_argument("--db", required=True)
