@@ -18,13 +18,22 @@ def _parse_utc(ts: str | None) -> tuple[float, str]:
             dt = dt.replace(tzinfo=timezone.utc)
         else:
             dt = dt.astimezone(timezone.utc)
-        return dt.timestamp(), dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        return dt.timestamp(), _datetime_to_iso_utc(dt)
     except ValueError:
         return 0.0, str(ts)
 
 
 def _epoch_to_iso(epoch: float) -> str:
-    return datetime.fromtimestamp(epoch, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return _datetime_to_iso_utc(datetime.fromtimestamp(epoch, tz=timezone.utc))
+
+
+def _datetime_to_iso_utc(dt: datetime) -> str:
+    """Format UTC timestamps without discarding source microsecond precision."""
+    dt = dt.astimezone(timezone.utc)
+    base = dt.strftime("%Y-%m-%dT%H:%M:%S")
+    if dt.microsecond:
+        base += f".{dt.microsecond:06d}".rstrip("0")
+    return base + "Z"
 
 
 def parse_journald_export(raw_bytes: bytes | str) -> list[dict[str, Any]]:
@@ -230,6 +239,19 @@ def build_timeline(
                 "path": ev.get("exe_path") or ev.get("path"),
                 "sha256": None,
                 "flags": [f"key={ev['audit_key']}"] if ev.get("audit_key") else [],
+                "audit_serial": ev.get("audit_serial"),
+                "audit_record_types": ev.get("record_types", []),
+                "audit_key": ev.get("audit_key"),
+                "pid": ev.get("pid"),
+                "ppid": ev.get("ppid"),
+                "uid": ev.get("uid"),
+                "auid": ev.get("auid"),
+                "comm": ev.get("comm"),
+                "exe_path": ev.get("exe_path"),
+                "file_path": ev.get("file_path"),
+                "syscall": ev.get("syscall"),
+                "success": ev.get("success"),
+                "source_artifact": ev.get("source_artifact") or ev.get("path"),
                 "summary": f"auditd {ev.get('event_type', 'SYSCALL')} (serial={ev.get('audit_serial')}): {ev.get('cmdline') or ev.get('line', '')}",
             },
         )
