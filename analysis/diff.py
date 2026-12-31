@@ -44,51 +44,80 @@ def diff_snapshots(
     curr_pers = _index_by_path((current.get("persistence") or {}).get("items", []))
 
     persistence_changes: list[dict[str, Any]] = []
+
+    def persistence_context(item: dict[str, Any]) -> dict[str, Any]:
+        context: dict[str, Any] = {}
+        for field in ("kind", "reference_type", "referenced_by", "directives", "hash_scope", "status"):
+            if field in item:
+                context[field] = item.get(field)
+        return context
+
     for path in sorted(set(base_pers) | set(curr_pers)):
         b_item = base_pers.get(path)
         c_item = curr_pers.get(path)
         if b_item is None and c_item is not None:
-            persistence_changes.append({"path": path, "change": "ADDED", "current_sha256": c_item.get("sha256")})
+            persistence_changes.append({
+                "path": path,
+                "change": "ADDED",
+                "current_sha256": c_item.get("sha256"),
+                "current_context": persistence_context(c_item),
+                "change_reason": "PERSISTENCE_ARTIFACT_ADDED",
+            })
         elif c_item is None and b_item is not None:
-            persistence_changes.append({"path": path, "change": "REMOVED", "baseline_sha256": b_item.get("sha256")})
+            persistence_changes.append({
+                "path": path,
+                "change": "REMOVED",
+                "baseline_sha256": b_item.get("sha256"),
+                "baseline_context": persistence_context(b_item),
+                "change_reason": "PERSISTENCE_ARTIFACT_REMOVED",
+            })
         elif b_item is not None and c_item is not None:
-            if b_item.get("sha256") != c_item.get("sha256") or b_item.get("stat") != c_item.get("stat"):
+            hash_changed = b_item.get("sha256") != c_item.get("sha256")
+            stat_changed = b_item.get("stat") != c_item.get("stat")
+            if hash_changed or stat_changed:
+                changed_fields: list[str] = []
+                if hash_changed:
+                    changed_fields.append("sha256")
+                if stat_changed:
+                    before_stat = b_item.get("stat") or {}
+                    after_stat = c_item.get("stat") or {}
+                    changed_fields.extend(
+                        f"stat.{field}"
+                        for field in sorted(set(before_stat) | set(after_stat))
+                        if before_stat.get(field) != after_stat.get(field)
+                    )
+                context = persistence_context(c_item) or persistence_context(b_item)
+                is_exec_reference = (
+                    c_item.get("reference_type") == "systemd_exec"
+                    or b_item.get("reference_type") == "systemd_exec"
+                )
                 persistence_changes.append({
                     "path": path,
                     "change": "MODIFIED",
                     "baseline_sha256": b_item.get("sha256"),
                     "current_sha256": c_item.get("sha256"),
+                    "changed_fields": changed_fields,
+                    "baseline_context": persistence_context(b_item),
+                    "current_context": persistence_context(c_item),
+                    "kind": context.get("kind"),
+                    "referenced_by": context.get("referenced_by", []),
+                    "change_reason": (
+                        "SYSTEMD_EXEC_REFERENCED_FILE_INTEGRITY_CHANGED"
+                        if is_exec_reference and hash_changed
+                        else "PERSISTENCE_ARTIFACT_METADATA_OR_CONTENT_CHANGED"
+                    ),
                 })
 
-    services_changes = [
-        pc for pc in persistence_changes
-        if "/systemd/" in str(pc.get("path", "")) or str(pc.get("path", "")).endswith(".service")
-    ]
-
-    def _collect_all_pkgs(snap: dict[str, Any]) -> dict[str, dict[str, Any]]:
-        pkgs = snap.get("packages") or {}
-        combined: dict[str, dict[str, Any]] = {}
-        for field in ("dpkg_packages", "rpm_packages", "apk_packages", "pacman_packages"):
-            for p in pkgs.get(field, []):
-                if p.get("package"):
-                    combined[f"{p.get('format', field)}:{p['package']}"] = p
-        return combined
-
-    base_pkgs = _collect_all_pkgs(baseline)
-    curr_pkgs = _collect_all_pkgs(current)
-
-    base_users = {u["username"]: u for u in (baseline.get("users") or []) if u.get("username")}
-    curr_users = {u["username"]: u for u in (current.get("users") or []) if u.get("username")}
-    users_changes: list[dict[str, Any]] = []
-    for uname in sorted(set(base_users) | set(curr_users)):
-        bu = base_users.get(uname)
-        cu = curr_users.get(uname)
-        if bu is None and cu is not None:
-            users_changes.append({"username": uname, "change": "ADDED", "uid": cu.get("uid"), "shell": cu.get("shell")})
-        elif cu is None and bu is not None:
-            users_changes.append({"username": uname, "change": "REMOVED", "uid": bu.get("uid")})
-        elif bu != cu:
-            users_changes.append({"username": uname, "change": "MODIFIED", "baseline": bu, "current": cu})
+    base_pkgs = {
+        p["package"]: p
+        for p in (baseline.get("packages") or {}).get("dpkg_packages", [])
+        if p.get("package")
+    }
+    curr_pkgs = {
+        p["package"]: p
+        for p in (current.get("packages") or {}).get("dpkg_packages", [])
+        if p.get("package")
+    }
 
     package_changes: list[dict[str, Any]] = []
     for pkg in sorted(set(base_pkgs) | set(curr_pkgs)):
@@ -218,8 +247,13 @@ def diff_snapshots(
     return {
         "summary": {
             "persistence_changes": len(persistence_changes),
-            "services_changes": len(services_changes),
-            "users_changes": len(users_changes),
+            "systemd_exec_reference_changes": sum(
+                1
+                for change in persistence_changes
+                if change.get("kind") == "systemd_exec_reference"
+                or change.get("current_context", {}).get("kind") == "systemd_exec_reference"
+                or change.get("baseline_context", {}).get("kind") == "systemd_exec_reference"
+            ),
             "package_changes": len(package_changes),
             "metadata_changes": len(metadata_changes),
             "process_changes": len(process_changes),
@@ -228,8 +262,6 @@ def diff_snapshots(
             "stealth_changes": len(stealth_changes),
         },
         "persistence_changes": persistence_changes,
-        "services_changes": services_changes,
-        "users_changes": users_changes,
         "package_changes": package_changes,
         "metadata_changes": metadata_changes,
         "process_changes": process_changes,
