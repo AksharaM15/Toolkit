@@ -166,6 +166,35 @@ def reconstruct_attack(
         )
 
     susp_audit = [ev for ev in audit_events if _is_susp_audit(ev)]
+    # Keep all parsed auditd observations visible to the investigation output,
+    # while separately classifying only the heuristic subset as suspicious.
+    # This prevents ordinary watched-file activity from being mislabeled as an attack.
+    auditd_observations = [
+        {
+            "timestamp_utc": ev.get("timestamp_utc"),
+            "timestamp_provenance": "auditd_msg_epoch",
+            "audit_serial": ev.get("audit_serial"),
+            "event_type": ev.get("event_type"),
+            "record_types": ev.get("record_types", []),
+            "audit_key": ev.get("audit_key"),
+            "pid": ev.get("pid"),
+            "ppid": ev.get("ppid"),
+            "uid": ev.get("uid"),
+            "auid": ev.get("auid"),
+            "comm": ev.get("comm"),
+            "exe_path": ev.get("exe_path"),
+            "file_path": ev.get("file_path"),
+            "syscall": ev.get("syscall"),
+            "success": ev.get("success"),
+            "cmdline": ev.get("cmdline"),
+            "source_artifact": ev.get("source_artifact") or ev.get("path"),
+            "classification": "SUSPICIOUS_INDICATOR" if _is_susp_audit(ev) else "OBSERVED_UNCLASSIFIED",
+        }
+        for ev in sorted(
+            audit_events,
+            key=lambda item: (str(item.get("timestamp_utc") or ""), int(item.get("audit_serial") or 0)),
+        )
+    ][-1000:]
 
     susp_procs = sorted(
         (
@@ -391,6 +420,12 @@ def reconstruct_attack(
         "summary": summary,
         "stages": stages,
         "causal_links": causal_links,
+        "auditd_activity": {
+            "event_count": len(audit_events),
+            "suspicious_indicator_count": len(susp_audit),
+            "unclassified_observation_count": len(audit_events) - len(susp_audit),
+            "observations": auditd_observations,
+        },
     }
 
 
