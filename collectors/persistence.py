@@ -5,15 +5,24 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import shlex
 import stat
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 SUSPICIOUS_PATTERNS = re.compile(
     r"(curl\s+[^|]+\|\s*(sh|bash)|wget\s+[^|]+\|\s*(sh|bash)|/dev/(tcp|udp)/|nc\s+.*-[le]|base64\s+-d|/tmp/|/dev/shm/)",
     re.IGNORECASE,
 )
+
+# systemd command directives whose absolute file arguments can be collected as
+# persistence dependencies. We deliberately do not execute or expand commands.
+_SYSTEMD_EXEC_DIRECTIVE_RE = re.compile(
+    r"^\s*(ExecStart|ExecStartPre|ExecStartPost|ExecReload|ExecStop|ExecStopPost|ExecCondition)\s*=\s*(.*)$"
+)
+_SYSTEMD_ABSOLUTE_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])(/[A-Za-z0-9_./@:+%~-]+)")
+_MAX_SYSTEMD_REFERENCES_PER_UNIT = 64
 
 
 def _utc_now_iso() -> str:
@@ -218,6 +227,182 @@ def _collect_cron_all(root: Path) -> list[dict[str, Any]]:
     return records
 
 
+def _systemd_logical_lines(content: str) -> list[str]:
+    """Join systemd backslash continuations without interpreting the command."""
+    logical: list[str] = []
+    pending = ""
+    for raw_line in content.splitlines():
+        line = raw_line.strip()
+        if not pending and (not line or line.startswith(("#", ";"))):
+            continue
+        pending = f"{pending} {line}".strip() if pending else line
+        if pending.endswith("\\"):
+            pending = pending[:-1].rstrip()
+            continue
+        logical.append(pending)
+        pending = ""
+    if pending:
+        logical.append(pending)
+    return logical
+
+
+def _systemd_exec_path_references(content: str) -> list[tuple[str, str]]:
+    """Return literal absolute paths mentioned by Exec* directives.
+
+    This is intentionally a conservative text parser, not a systemd command
+    interpreter. It does not expand variables/specifiers, execute shells, or
+    resolve relative paths. Paths containing '..' or systemd '%' specifiers are
+    ignored so a unit cannot make the collector escape its selected root.
+    """
+    found: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for line in _systemd_logical_lines(content):
+        match = _SYSTEMD_EXEC_DIRECTIVE_RE.match(line)
+        if not match:
+            continue
+        directive, command = match.groups()
+        try:
+            tokens = shlex.split(command, posix=True)
+        except ValueError:
+            # Malformed quoting: scan only obvious absolute path tokens, while
+            # preserving the fact that this was a conservative fallback.
+            tokens = [command]
+
+        candidates: list[str] = []
+        for token in tokens:
+            if token.startswith("/"):
+                candidates.append(token)
+            else:
+                candidates.extend(m.group(1) for m in _SYSTEMD_ABSOLUTE_PATH_RE.finditer(token))
+
+        for candidate in candidates:
+            if not candidate.startswith("/") or candidate.startswith("//") or "%" in candidate:
+                continue
+            parts = PurePosixPath(candidate).parts
+            if not parts or any(part in ("..", ".") for part in parts[1:]):
+                continue
+            key = (directive, candidate)
+            if key not in seen:
+                seen.add(key)
+                found.append(key)
+            if len(found) >= _MAX_SYSTEMD_REFERENCES_PER_UNIT:
+                return found
+    return found
+
+
+def _has_safe_parent_chain(root: Path, candidate: Path) -> bool:
+    """Reject references whose parent path traverses a symlink or leaves root."""
+    try:
+        relative = candidate.relative_to(root)
+    except ValueError:
+        return False
+    current = root
+    for component in relative.parts[:-1]:
+        current = current / component
+        st = _safe_lstat(current)
+        if st is None or stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            return False
+    return True
+
+
+def _record_systemd_exec_reference(
+    path: Path,
+    references: list[dict[str, str]],
+) -> dict[str, Any] | None:
+    """Record a referenced file without following its final symlink."""
+    st_before = _safe_lstat(path)
+    if st_before is None:
+        return None
+
+    extra: dict[str, Any] = {
+        "reference_type": "systemd_exec",
+        "referenced_by": sorted({ref["unit_path"] for ref in references}),
+        "references": sorted(references, key=lambda ref: (ref["unit_path"], ref["directive"])),
+        "directives": sorted({ref["directive"] for ref in references}),
+    }
+
+    if stat.S_ISLNK(st_before.st_mode):
+        try:
+            target = os.readlink(path)
+        except OSError:
+            return None
+        st_after = _safe_lstat(path)
+        raced = st_after is None or (
+            st_after.st_ino != st_before.st_ino
+            or st_after.st_dev != st_before.st_dev
+            or st_after.st_mtime_ns != st_before.st_mtime_ns
+            or st_after.st_ctime_ns != st_before.st_ctime_ns
+        )
+        link_digest = hashlib.sha256(os.fsencode(target)).hexdigest()
+        return {
+            "archive_target": "persistence/systemd_exec_references.jsonl",
+            "category": "persistence",
+            "kind": "systemd_exec_reference",
+            "path": str(path),
+            "status": "RACED" if raced else "SYMLINK_SKIPPED",
+            "consistency": "RACED" if raced else "CONSISTENT",
+            "impact_level": "MINIMIZED_IMPACT",
+            "sha256": link_digest,
+            "hash_scope": "symlink_target_text",
+            "symlink_target": target,
+            "suspicious": False,
+            "stat": _stat_meta(st_before),
+            **extra,
+        }
+
+    record = _record_file(
+        "persistence/systemd_exec_references.jsonl",
+        "systemd_exec_reference",
+        path,
+        extra=extra,
+        include_content=True,
+    )
+    record["hash_scope"] = "file_contents" if record.get("sha256") else "unavailable"
+    return record
+
+
+def _collect_systemd_exec_references(
+    root: Path,
+    unit_records: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Collect hashes/content for existing absolute files referenced by systemd Exec* directives."""
+    root = Path(os.path.abspath(root))
+    unit_paths = {str(item.get("path")) for item in unit_records}
+    references_by_path: dict[str, dict[str, Any]] = {}
+
+    for unit in unit_records:
+        content = unit.get("content")
+        unit_path = str(unit.get("path") or "")
+        if not isinstance(content, str) or not unit_path or unit.get("status") not in ("OK", "RACED"):
+            continue
+        unit_digest = str(unit.get("sha256") or "")
+        for directive, absolute_path in _systemd_exec_path_references(content):
+            parts = PurePosixPath(absolute_path).parts[1:]
+            candidate = root.joinpath(*parts)
+            candidate_text = str(candidate)
+            if candidate_text in unit_paths or not _has_safe_parent_chain(root, candidate):
+                continue
+            if _safe_lstat(candidate) is None:
+                continue
+            entry = references_by_path.setdefault(candidate_text, {"path": candidate, "references": []})
+            reference = {
+                "unit_path": unit_path,
+                "directive": directive,
+            }
+            if unit_digest:
+                reference["unit_sha256"] = unit_digest
+            if reference not in entry["references"]:
+                entry["references"].append(reference)
+
+    records: list[dict[str, Any]] = []
+    for path_text in sorted(references_by_path):
+        item = references_by_path[path_text]
+        record = _record_systemd_exec_reference(item["path"], item["references"])
+        if record is not None:
+            records.append(record)
+    return records
+
+
 def _collect_systemd_units(root: Path) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     search_roots = [
@@ -358,12 +543,13 @@ def _collect_host_hooks(root: Path) -> list[dict[str, Any]]:
 
 def collect_persistence(root_path: str | Path = "/") -> dict[str, Any]:
     """Collect cron/at, systemd units, SSH artifacts, and host hooks."""
-    root = Path(root_path)
+    root = Path(os.path.abspath(root_path))
     cron_records = _collect_cron_all(root)
     systemd_records = _collect_systemd_units(root)
+    systemd_exec_references = _collect_systemd_exec_references(root, systemd_records)
     ssh_records = _collect_ssh_artifacts(root)
     hook_records = _collect_host_hooks(root)
-    all_records = cron_records + systemd_records + ssh_records + hook_records
+    all_records = cron_records + systemd_records + systemd_exec_references + ssh_records + hook_records
 
     return {
         "collector": "persistence",
@@ -373,6 +559,7 @@ def collect_persistence(root_path: str | Path = "/") -> dict[str, Any]:
         "outputs": {
             "persistence/cron_all.jsonl": cron_records,
             "persistence/systemd_units.jsonl": systemd_records,
+            "persistence/systemd_exec_references.jsonl": systemd_exec_references,
             "persistence/ssh_artifacts.jsonl": ssh_records,
             "persistence/host_hooks.jsonl": hook_records,
         },
@@ -380,6 +567,7 @@ def collect_persistence(root_path: str | Path = "/") -> dict[str, Any]:
             "total": len(all_records),
             "cron_all": len(cron_records),
             "systemd_units": len(systemd_records),
+            "systemd_exec_references": len(systemd_exec_references),
             "ssh_artifacts": len(ssh_records),
             "host_hooks": len(hook_records),
             "flagged_suspicious": sum(
