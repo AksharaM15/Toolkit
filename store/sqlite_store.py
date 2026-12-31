@@ -301,10 +301,7 @@ class EvidenceStore:
         host = report.get("host_info") or {}
         ts = str(collected_at_utc or host.get("collected_at_utc") or "")
         if not ts:
-            for item in report.get("timeline") or []:
-                if item.get("timestamp_utc"):
-                    ts = str(item["timestamp_utc"])
-                    break
+            raise ValueError("Case has no collected_at_utc; refusing to guess a collection time")
         hostname = str(host.get("hostname") or "unknown")
         boot_id = str(host.get("boot_id") or "")
         ranked = report.get("ranked_findings") or report.get("findings") or []
