@@ -264,6 +264,8 @@ def _load_custody(
         expected_seq += 1
         expected_prev = entry.get("event_hash") if isinstance(entry.get("event_hash"), str) else calculated
     custody_sig = files.get("custody.sig")
+    if custody_sig is None and public_key_path is not None and "manifest.sig" in files:
+        errors.append("custody.sig is missing from a signed case")
     if custody_sig is not None and public_key_path is not None:
         try:
             from cryptography.exceptions import InvalidSignature
@@ -416,3 +418,4 @@ def replay_case(
         "timeline": timeline,
         "timeline_gaps": timeline_gaps,
     }
+
