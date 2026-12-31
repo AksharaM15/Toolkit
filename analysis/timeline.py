@@ -217,7 +217,7 @@ def build_timeline(
             epoch,
             {
                 "timestamp_utc": iso_ts,
-                "timestamp_provenance": "syslog_wallclock_naive_utc",
+                "timestamp_provenance": event.get("timestamp_provenance") or "syslog_wallclock_naive_utc",
                 "source": "auth_log",
                 "category": "auth_event",
                 "path": event.get("path"),
@@ -443,22 +443,37 @@ def analyze_timeline_gaps(
                     "reason": f"journald __SEQNUM jumped from {prev_s} to {curr_s} ({curr_s - prev_s - 1} missing records)",
                 })
 
-    # 2. Large unexplained quiet gaps in continuous log streams (journald / auth_log)
-    log_rows = [r for r in timeline if r.get("source") in ("journald", "auth_log") and r.get("timestamp_utc") != "1970-01-01T00:00:00Z"]
-    for i in range(1, len(log_rows)):
-        ep1, ts1 = _parse_utc(log_rows[i - 1]["timestamp_utc"])
-        ep2, ts2 = _parse_utc(log_rows[i]["timestamp_utc"])
-        delta = ep2 - ep1
-        if delta >= min_quiet_gap_seconds:
-            gaps.append({
-                "gap_type": "QUIET_LOG_GAP",
-                "severity": "MEDIUM",
-                "source": f"{log_rows[i - 1]['source']}->{log_rows[i]['source']}",
-                "gap_seconds": int(delta),
-                "from_utc": ts1,
-                "to_utc": ts2,
-                "reason": f"No log/journal events recorded for {int(delta)}s ({ts1} -> {ts2})",
-            })
+    # A journal without __SEQNUM cannot be checked; say so instead of reporting "no gaps".
+    journal_rows = [r for r in timeline if r.get("source") == "journald"]
+    unnumbered = sum(1 for r in journal_rows if r.get("seqnum") is None)
+    if unnumbered:
+        gaps.append({
+            "gap_type": "SEQUENCE_CHECK_NOT_EVALUATED",
+            "severity": "INFO",
+            "records_without_seqnum": unnumbered,
+            "reason": f"{unnumbered} journal record(s) have no __SEQNUM (needs systemd 254+); sequence gaps were not checked for them",
+        })
+
+    # 2. Quiet windows, per source so one stream cannot hide a hole in another
+    for source in ("journald", "auth_log"):
+        log_rows = sorted(
+            (r for r in timeline if r.get("source") == source and r.get("timestamp_utc") != "1970-01-01T00:00:00Z"),
+            key=lambda r: _parse_utc(r["timestamp_utc"])[0],
+        )
+        for i in range(1, len(log_rows)):
+            ep1, ts1 = _parse_utc(log_rows[i - 1]["timestamp_utc"])
+            ep2, ts2 = _parse_utc(log_rows[i]["timestamp_utc"])
+            delta = ep2 - ep1
+            if delta >= min_quiet_gap_seconds:
+                gaps.append({
+                    "gap_type": "QUIET_LOG_GAP",
+                    "severity": "MEDIUM",
+                    "source": source,
+                    "gap_seconds": int(delta),
+                    "from_utc": ts1,
+                    "to_utc": ts2,
+                    "reason": f"No {source} events recorded for {int(delta)}s ({ts1} -> {ts2}); idle time or reboot can also cause this",
+                })
 
     # 3. Provenance / timestomp divergence checks
     for row in timeline:
@@ -487,3 +502,4 @@ def analyze_timeline_gaps(
                 })
 
     return gaps
+
