@@ -769,6 +769,24 @@ def _cmd_reconstruct(args: argparse.Namespace) -> int:
             lines.append(f"    Artifacts: {', '.join(st['artifacts'])}")
         if st.get("mitre_techniques"):
             lines.append(f"    ATT&CK   : {', '.join(st['mitre_techniques'])}")
+    auditd_activity = recon.get("auditd_activity") or {}
+    auditd_observations = auditd_activity.get("observations") or []
+    if auditd_observations:
+        lines.extend([
+            "",
+            "AUDITD OBSERVED ACTIVITY",
+            "-" * 72,
+            f"Events: {auditd_activity.get('event_count', len(auditd_observations))} "
+            f"(suspicious indicators: {auditd_activity.get('suspicious_indicator_count', 0)}; "
+            f"unclassified observations: {auditd_activity.get('unclassified_observation_count', 0)})",
+        ])
+        for ev in auditd_observations[:20]:
+            subject = ev.get("file_path") or ev.get("exe_path") or ev.get("comm") or "unknown subject"
+            lines.append(
+                f"  [{ev.get('timestamp_utc')}] serial={ev.get('audit_serial')} "
+                f"type={ev.get('event_type')} pid={ev.get('pid', '?')} {subject} "
+                f"({ev.get('classification')})"
+            )
     if recon.get("causal_links"):
         lines.extend(["", "CAUSAL ARTIFACT GRAPH", "-" * 72])
         for lk in recon["causal_links"]:
