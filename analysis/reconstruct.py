@@ -202,16 +202,12 @@ def reconstruct_attack(
             if (p.get("flags") or {}).get("exe_deleted")
             or (p.get("flags") or {}).get("exe_memfd")
             or (p.get("flags") or {}).get("exec_from_tmp_or_shm")
-            or (p.get("flags") or {}).get("env_ld_preload")
             or (p.get("flags") or {}).get("env_hist_evasion")
-            or int((p.get("flags") or {}).get("anon_rwx_count") or 0) > 0
         ),
         key=lambda p: (
             int(bool((p.get("flags") or {}).get("exe_deleted"))),
             int(bool((p.get("flags") or {}).get("exe_memfd"))),
             int(bool((p.get("flags") or {}).get("exec_from_tmp_or_shm"))),
-            int(bool((p.get("flags") or {}).get("env_ld_preload") or (p.get("flags") or {}).get("env_hist_evasion"))),
-            int((p.get("flags") or {}).get("anon_rwx_count") or 0),
         ),
         reverse=True,
     )
@@ -282,14 +278,13 @@ def reconstruct_attack(
             "evidence_summary": f"{len(auth_alerts)} auth alert(s), {len(accepted_auth)} login/session event(s), {len(audit_auth)} auditd auth event(s), {len(webshells)} webshell(s), {len(ssh_forced)} forced SSH key(s), {len(anomalous_spawns)} unexpected service spawn(s).",
         })
 
-    # Rank recovered_artifact_path and deleted/memfd/tmp binaries ahead of generic RWX mappings,
-    # and include matching suspicious auditd EXECVE/SYSCALL records.
+    # Prioritize recovered artifacts and processes with strong execution-tampering signals.
+    # Matching suspicious auditd EXECVE/SYSCALL records are considered separately.
     implant_procs = [
         p for p in susp_procs
         if (p.get("flags") or {}).get("exe_deleted")
         or (p.get("flags") or {}).get("exe_memfd")
         or (p.get("flags") or {}).get("exec_from_tmp_or_shm")
-        or int((p.get("flags") or {}).get("anon_rwx_count") or 0) > 0
     ]
     if implant_procs or susp_audit:
         first_p = implant_procs[0] if implant_procs else None
@@ -358,14 +353,12 @@ def reconstruct_attack(
 
     # Stage 4: Defense Evasion & Anti-Forensics
     tampered_cv = [c for c in crossview if c.get("status") == "OBSERVATION_TAMPERED"]
-    evasive_envs = [p for p in susp_procs if (p.get("flags") or {}).get("env_ld_preload") or (p.get("flags") or {}).get("env_hist_evasion")]
+    evasive_envs = [p for p in susp_procs if (p.get("flags") or {}).get("env_hist_evasion")]
     hist_dns = [s for s in stealth_items if s.get("category") in ("shell_history", "dns_hijack")]
     zero_logs = [l for l in log_items if (l.get("meta") or {}).get("zero_byte_anomaly")]
     if tampered_cv or evasive_envs or hist_dns or zero_logs:
         for p in evasive_envs[:3]:
             ev_tags = []
-            if (p.get("flags") or {}).get("env_ld_preload"):
-                ev_tags.append("LD_PRELOAD")
             if (p.get("flags") or {}).get("env_hist_evasion"):
                 ev_tags.append("HISTFILE=/dev/null")
             causal_links.append({
@@ -376,11 +369,11 @@ def reconstruct_attack(
         stages.append({
             "stage_order": len(stages) + 1,
             "tactic": "Defense Evasion",
-            "title": "Anti-Forensics, Preload Hiding & History/Log Suppression",
+            "title": "Anti-Forensics, History and Log Suppression",
             "timestamp_utc": proc_ts.get(str(evasive_envs[0].get("pid")), "") if evasive_envs else "",
             "actor": evasive_envs[0].get("comm") if evasive_envs else "host/evasion",
             "artifacts": ([f"crossview:{c.get('domain')}" for c in tampered_cv] + [f"pid={p.get('pid')}:environ" for p in evasive_envs] + [str(s.get("path")) for s in hist_dns] + [str(l.get("path")) for l in zero_logs])[:6],
-            "mitre_techniques": sorted({t for t in (["T1014"] if tampered_cv else []) + ["T1574.006", "T1562.003"] + (["T1070.002"] if zero_logs else [])}),
+            "mitre_techniques": sorted({t for t in (["T1014"] if tampered_cv else []) + ["T1562.003"] + (["T1070.002"] if zero_logs else [])}),
             "evidence_summary": f"{len(tampered_cv)} cross-view tamper discrepancy, {len(evasive_envs)} evasive process env(s), {len(hist_dns)} history/DNS override(s).",
         })
 
@@ -464,8 +457,6 @@ def assess_tampering(
             continue
         if flags.get("exe_deleted"):
             host_signals.append(f"Deleted running binary pid={p.get('pid')} ({p.get('exe_path')})")
-        if flags.get("env_ld_preload"):
-            host_signals.append(f"LD_PRELOAD set in pid={p.get('pid')} ({p.get('comm')})")
 
     host_info = extra.get("host_info") or {}
     sb = host_info.get("sandbox_capabilities") or {}

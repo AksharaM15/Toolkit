@@ -118,6 +118,22 @@ class TestSigmaYamlAndAttackStix(unittest.TestCase):
             self.assertEqual(res["matched_rules_count"], 2)
             self.assertEqual(res["unsupported_count"], 0)
 
+    def test_preload_and_history_sigma_rules(self) -> None:
+        events = [
+            {"pid": 101, "flags": {"env_ld_preload": True}},
+            {"pid": 102, "flags": {"env_hist_evasion": True}},
+            {"pid": 103, "flags": {}},
+        ]
+        result = evaluate_community_rules(events, ROOT / "rules" / "sigma")
+        findings = result["findings"]
+
+        by_id = {item["id"]: item for item in findings}
+        self.assertIn("M3-SIGMA-ENV-PRELOAD-001", by_id)
+        self.assertIn("M3-SIGMA-ENV-STEALTH-001", by_id)
+        self.assertEqual(by_id["M3-SIGMA-ENV-PRELOAD-001"]["severity"], "MEDIUM")
+        self.assertEqual(by_id["M3-SIGMA-ENV-STEALTH-001"]["severity"], "HIGH")
+        self.assertEqual(len(findings), 2)
+
     def test_load_attack_stix_bundle(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             stix_path = Path(tmpdir) / "enterprise-attack.json"

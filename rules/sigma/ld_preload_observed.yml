@@ -1,0 +1,14 @@
+title: Process uses LD_PRELOAD
+id: M3-SIGMA-ENV-PRELOAD-001
+status: stable
+description: Observes a non-empty LD_PRELOAD environment variable. This may be legitimate application behaviour and requires contextual investigation.
+logsource:
+  category: process_creation
+detection:
+  selection_preload:
+    flags.env_ld_preload: true
+  condition: selection_preload
+level: medium
+tags:
+  - attack.defense_evasion
+  - attack.t1574.006

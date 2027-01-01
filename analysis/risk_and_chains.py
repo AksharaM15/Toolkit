@@ -198,12 +198,8 @@ def build_attack_chains(
         if (p.get("flags") or {}).get("exe_deleted")
         or (p.get("flags") or {}).get("exe_memfd")
         or (p.get("flags") or {}).get("exec_from_tmp_or_shm")
-        or (p.get("flags") or {}).get("env_ld_preload")
     ]
-    susp_procs = high_sig_procs + [
-        p for p in non_self
-        if p not in high_sig_procs and int((p.get("flags") or {}).get("anon_rwx_count") or 0) > 0
-    ]
+    susp_procs = high_sig_procs
     non_loop_socks = [
         s for s in extra.get("sockets", [])
         if s.get("local_addr") not in ("127.0.0.1", "::1")
@@ -265,7 +261,7 @@ def build_attack_chains(
     tampered_cv = [c for c in extra.get("crossview", []) if c.get("status") == "OBSERVATION_TAMPERED"]
     evasive_procs = [
         p for p in non_self
-        if (p.get("flags") or {}).get("env_hist_evasion") or (p.get("flags") or {}).get("env_ld_preload")
+        if (p.get("flags") or {}).get("env_hist_evasion")
     ]
     zero_logs = [l for l in extra.get("log_items", []) if (l.get("meta") or {}).get("zero_byte_anomaly")]
     stealth_evasion = [s for s in extra.get("stealth_items", []) if s.get("category") in ("shell_history", "webshell", "dns_hijack")]
@@ -275,7 +271,6 @@ def build_attack_chains(
             if (p.get("flags") or {}).get("exe_deleted")
             or (p.get("flags") or {}).get("exe_memfd")
             or (p.get("flags") or {}).get("exec_from_tmp_or_shm")
-            or int((p.get("flags") or {}).get("anon_rwx_count") or 0) > 0
         ),
         key=lambda p: (
             int(bool((p.get("flags") or {}).get("exe_deleted"))),

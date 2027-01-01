@@ -53,12 +53,16 @@ class TestRiskChainsAndStealth(unittest.TestCase):
 
     def test_evasion_chain_requires_separate_evasion_and_implant_evidence(self) -> None:
         extra = {"crossview": [], "log_items": [], "stealth_items": []}
-        evasive = {"pid": 10, "flags": {"env_ld_preload": True}}
+        preload_only = {"pid": 10, "flags": {"env_ld_preload": True}}
+        history_evasive = {"pid": 10, "flags": {"env_hist_evasion": True}}
         implant = {"pid": 11, "flags": {"exe_deleted": True}}
-        same_process = {"pid": 10, "flags": {"env_ld_preload": True, "exe_deleted": True}}
-        self.assertEqual(build_attack_chains([evasive], extra, []), [])
+        same_process = {"pid": 10, "flags": {"env_hist_evasion": True, "exe_deleted": True}}
+        rwx_only = {"pid": 12, "flags": {"anon_rwx_count": 8}}
+        self.assertEqual(build_attack_chains([preload_only], extra, []), [])
+        self.assertEqual(build_attack_chains([rwx_only], extra, []), [])
         self.assertEqual(build_attack_chains([same_process], extra, []), [])
-        self.assertEqual(len(build_attack_chains([evasive, implant], extra, [])), 1)
+        self.assertEqual(build_attack_chains([preload_only, implant], extra, []), [])
+        self.assertEqual(len(build_attack_chains([history_evasive, implant], extra, [])), 1)
 
     def test_stealth_collectors_detect_history_dns_webshell_and_docker(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
