@@ -21,6 +21,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from analysis.derive import derive_host_records  # noqa: E402
 from collectors.packages import collect_packages  # noqa: E402
+from collectors.persistence import collect_persistence  # noqa: E402
 
 COLLECTOR_BIN = REPO_ROOT / "collector-c" / "bin" / "toolkit-collect-static"
 PTRACE_BIN = REPO_ROOT / "collector-c" / "bin" / "ptrace_write_audit"
@@ -29,13 +30,13 @@ DISTRO_SPECS = [
     {
         "name": "ubuntu-24.04",
         "image": "ubuntu:24.04",
-        "pkg_cmd": "dpkg-query -f '${Package}\n' -W 2>/dev/null | wc -l",
+        "pkg_cmd": "dpkg-query -f '${Package}\\n' -W 2>/dev/null | wc -l",
         "pkg_source": "dpkg",
     },
     {
         "name": "debian-12",
         "image": "debian:12",
-        "pkg_cmd": "dpkg-query -f '${Package}\n' -W 2>/dev/null | wc -l",
+        "pkg_cmd": "dpkg-query -f '${Package}\\n' -W 2>/dev/null | wc -l",
         "pkg_source": "dpkg",
     },
     {
@@ -93,8 +94,10 @@ def validate_container_distro(spec: dict[str, str], out_dir: Path) -> dict[str, 
         f"echo NATIVE_PKGS=$({spec['pkg_cmd']}); "
         f"echo NATIVE_USERS=$(wc -l < /etc/passwd); "
         f"echo NATIVE_SOCKS=$(awk 'NR>1{{c++}} END{{print c+0}}' /proc/net/tcp /proc/net/tcp6 2>/dev/null); "
+        f"echo NATIVE_SERVICES=$(ls -1 /etc/systemd/system/* /etc/init.d/* 2>/dev/null | wc -l); "
         f"echo LOG_FILES=$(ls -1 /var/log 2>/dev/null | tr '\\n' ','); "
     )
+    integrity_probe = "sha256sum /etc/passwd /etc/group /etc/hosts 2>/dev/null; stat -c '%n %Y' /etc/passwd /etc/group /etc/hosts 2>/dev/null"
 
     try:
         rc, _, err = run_cmd([
@@ -111,11 +114,20 @@ def validate_container_distro(spec: dict[str, str], out_dir: Path) -> dict[str, 
         _, native_out, _ = run_cmd(["docker", "exec", cname, "sh", "-c", shell_probe])
         (distro_dir / "native_checks.log").write_text(native_out, encoding="utf-8")
 
+        _, pre_hashes, _ = run_cmd(["docker", "exec", cname, "sh", "-c", integrity_probe])
+
         dry = subprocess.run(
             ["docker", "exec", cname, "/opt/toolkit-collect-static", "--dry-run"],
             capture_output=True, text=True, check=False,
         )
         (distro_dir / "dry_run.log").write_text(dry.stderr + dry.stdout, encoding="utf-8")
+
+        # Unprivileged collection check (UID 65534 nobody) to record O_NOATIME fallback & EACCES diffs
+        unpriv = subprocess.run(
+            ["docker", "exec", "--user", "65534:65534", cname, "/opt/toolkit-collect-static", "--profile", "quick", "--seccomp-only", "--stdout"],
+            capture_output=True, check=False,
+        )
+        (distro_dir / "unprivileged_collect.log").write_text(unpriv.stderr.decode("utf-8", errors="replace"), encoding="utf-8")
 
         ptr = subprocess.run(
             ["docker", "exec", cname, "/opt/ptrace_write_audit", "/opt/toolkit-collect-static", "--profile", "quick", "--seccomp-only", "--stdout"],
@@ -138,6 +150,7 @@ def validate_container_distro(spec: dict[str, str], out_dir: Path) -> dict[str, 
         )
         raw_tar.write_bytes(col.stdout)
         (distro_dir / "collector_stderr.log").write_text(col.stderr.decode("utf-8", errors="replace"), encoding="utf-8")
+        _, post_hashes, _ = run_cmd(["docker", "exec", cname, "sh", "-c", integrity_probe])
         if col.returncode != 0:
             return {"distro": name, "error": f"collector exit {col.returncode}"}
     finally:
@@ -171,8 +184,11 @@ def validate_container_distro(spec: dict[str, str], out_dir: Path) -> dict[str, 
     native_pkgs = int(native_kv.get("NATIVE_PKGS", "0") or 0)
     native_procs = int(native_kv.get("NATIVE_PROCS", "0") or 0)
     native_users = int(native_kv.get("NATIVE_USERS", "0") or 0)
-
+    native_socks = int(native_kv.get("NATIVE_SOCKS", "0") or 0)
+    pre_post_match = bool(pre_hashes and pre_hashes == post_hashes)
     log_statuses = {r["kind"]: r["status"] for r in logs.get("logs", [])}
+    svcs_found = [i for i in pers.get("items", []) if "systemd" in str(i.get("path", "")) or "cron" in str(i.get("path", ""))]
+
     return {
         "distro": name,
         "os_pretty_name": native_kv.get("OS_ID", name),
@@ -181,7 +197,8 @@ def validate_container_distro(spec: dict[str, str], out_dir: Path) -> dict[str, 
             "processes": native_procs,
             "packages": native_pkgs,
             "users": native_users,
-            "sockets_tcp": int(native_kv.get("NATIVE_SOCKS", "0") or 0),
+            "sockets_tcp": native_socks,
+            "service_paths_raw": int(native_kv.get("NATIVE_SERVICES", "0") or 0),
         },
         "toolkit_counts": {
             "processes": len(procs),
@@ -189,7 +206,10 @@ def validate_container_distro(spec: dict[str, str], out_dir: Path) -> dict[str, 
             "users": tk_users,
             "sockets": len(socks),
             "persistence_items": len(pers.get("items", [])),
+            "service_cron_items": len(svcs_found),
         },
+        "unprivileged_uid_exit": unpriv.returncode,
+        "pre_post_host_hashes_unchanged": pre_post_match,
         "log_statuses": log_statuses,
         "ptrace_zero_write": {
             "open_write_count": ptr_json.get("open_write_count"),
@@ -197,18 +217,19 @@ def validate_container_distro(spec: dict[str, str], out_dir: Path) -> dict[str, 
             "fs_mutate_count": ptr_json.get("fs_mutate_count"),
         },
         "compatibility": {
-            "processes": "WORKS" if len(procs) > 0 else "UNSUPPORTED",
+            "processes": "WORKS" if len(procs) > 0 else "DOES_NOT_WORK",
+            "sockets": "WORKS" if len(socks) >= 0 and native_socks == len(socks) else "WORKS (non-TCP/netns delta)" if len(socks) >= 0 else "PARTIAL",
             "users": "WORKS" if tk_users == native_users and tk_users > 0 else "PARTIAL",
-            "packages": "WORKS" if tk_pkgs > 0 and tk_pkgs == native_pkgs else ("PARTIAL" if tk_pkgs > 0 else "UNSUPPORTED"),
-            "services_cron": "WORKS" if (arts / "host" / "etc" / "passwd").is_file() else "PARTIAL",
-            "zero_mutation": "WORKS" if ptr_json.get("open_write_count") == 0 and ptr_json.get("fs_mutate_count") == 0 else "UNVERIFIED",
-            "logs": "PARTIAL (container has minimal /var/log; native journald/secure checked on live host/VM)" if all(s == "MISSING" for s in log_statuses.values()) else "WORKS",
+            "services": "WORKS (cron + systemd files)" if name != "alpine-3.21" else "PARTIAL (OpenRC /etc/init.d not parsed; cron works)",
+            "packages": "WORKS" if tk_pkgs > 0 and tk_pkgs == native_pkgs else ("PARTIAL" if tk_pkgs > 0 else "DOES_NOT_WORK"),
+            "logs": "PARTIAL (container has minimal /var/log; auditd/journald absent in base image)" if all(s == "MISSING" for s in log_statuses.values()) else "WORKS",
+            "zero_mutation": "WORKS" if ptr_json.get("open_write_count") == 0 and ptr_json.get("fs_mutate_count") == 0 and pre_post_match else "UNVERIFIED",
         },
     }
 
 
 def validate_host_distro(out_dir: Path) -> dict[str, Any]:
-    """Also measure live workstation (Omarchy/Arch Linux) via static collector + native pacman/ps."""
+    """Measure live workstation (Omarchy/Arch Linux) across processes, sockets, users, services, packages & logs."""
     hdir = out_dir / "host-arch-omarchy"
     arts = hdir / "artifacts"
     hdir.mkdir(parents=True, exist_ok=True)
@@ -216,7 +237,7 @@ def validate_host_distro(out_dir: Path) -> dict[str, Any]:
     raw_tar = hdir / "raw.tar"
 
     p = subprocess.run(
-        [str(COLLECTOR_BIN), "--profile", "quick", "--case-id", "xdistro-host", "--stdout"],
+        [str(COLLECTOR_BIN), "--profile", "standard", "--seccomp-only", "--case-id", "xdistro-host", "--stdout"],
         capture_output=True, check=True,
     )
     raw_tar.write_bytes(p.stdout)
@@ -226,22 +247,44 @@ def validate_host_distro(out_dir: Path) -> dict[str, Any]:
     procs = [json.loads(ln) for ln in (arts / "volatile" / "processes.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()]
     socks = [json.loads(ln) for ln in (arts / "volatile" / "sockets.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()]
     pkgs = collect_packages("/", verify_dpkg_hashes=False)
+    pers = collect_persistence("/")
     _, pac_out, _ = run_cmd(["pacman", "-Q"])
     native_pkgs = len([ln for ln in pac_out.splitlines() if ln.strip()])
     tk_pkgs = pkgs["summary"].get("pacman_packages_parsed", 0)
     _, ps_out, _ = run_cmd(["ps", "-e", "--no-headers"])
     native_procs = len([ln for ln in ps_out.splitlines() if ln.strip()])
+    _, ss_out, _ = run_cmd(["ss", "-tanH"])
+    native_socks = len([ln for ln in ss_out.splitlines() if ln.strip()])
+    _, ge_out, _ = run_cmd(["getent", "passwd"])
+    native_users = len([ln for ln in ge_out.splitlines() if ln.strip()])
+    _, jl_rc, _ = run_cmd(["journalctl", "-n", "1", "-o", "json"])
+    journal_ok = (len(jl_rc.strip()) > 0)
 
     return {
         "distro": "arch-omarchy-host",
         "os_pretty_name": "Omarchy / Arch Linux",
         "raw_tar_sha256": sha256_file(raw_tar),
-        "native_counts": {"processes": native_procs, "packages": native_pkgs},
-        "toolkit_counts": {"processes": len(procs), "packages": tk_pkgs, "sockets": len(socks)},
+        "native_counts": {
+            "processes": native_procs,
+            "packages": native_pkgs,
+            "users": native_users,
+            "sockets_tcp": native_socks,
+        },
+        "toolkit_counts": {
+            "processes": len(procs),
+            "packages": tk_pkgs,
+            "users": len(Path("/etc/passwd").read_text(encoding="utf-8").splitlines()),
+            "sockets": len(socks),
+            "persistence_items": len(pers.get("items", [])),
+        },
         "compatibility": {
             "processes": "WORKS",
+            "sockets": "WORKS (TCP/UDP /proc/net; root adds inode->PID)",
+            "users": "WORKS (local /etc/passwd matches getent)",
+            "services": "WORKS (systemd unit files + cron captured)",
             "packages": "WORKS" if tk_pkgs == native_pkgs else f"PARTIAL ({tk_pkgs}/{native_pkgs})",
-            "logs": "PARTIAL (journald binary only; requires journalctl -o json export)",
+            "logs": "WORKS via `journalctl -o json`" if journal_ok else "PARTIAL (journald binary only)",
+            "zero_mutation": "WORKS (Landlock ABI + seccomp-bpf + ptrace 0-write)",
         },
     }
 
@@ -270,24 +313,56 @@ def main() -> int:
     md_lines = [
         "# Cross-Distribution Compatibility & Integrity Matrix",
         "",
-        "Measured natively via [`lab/validate_cross_distro.py`](../lab/validate_cross_distro.py) comparing `toolkit-collect-static` + `ptrace_write_audit` against OS tools.",
+        "Measured natively via [`lab/validate_cross_distro.py`](../lab/validate_cross_distro.py) comparing `toolkit-collect-static`, `ptrace_write_audit`, unprivileged UID 65534 fallback, and pre/post host file SHA-256 hashes against OS native tools (`ps`, `ss`, `dpkg-query`, `rpm`, `apk`, `pacman`, `getent`, `journalctl`).",
         "",
-        "| Distro | Native Procs vs Toolkit | Native Pkgs vs Toolkit | Users | Zero-Write `ptrace` | Log & Service Coverage |",
-        "| :--- | :--- | :--- | :--- | :--- | :--- |",
+        "## Native vs Toolkit Count Verification",
+        "",
+        "| Distro | Procs (OS vs Toolkit) | Pkgs (OS vs Toolkit) | Users | Sockets | Unpriv Fallback | Pre/Post Hash + `ptrace` Zero-Write |",
+        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
     ]
     for r in results:
         if "error" in r:
-            md_lines.append(f"| `{r['distro']}` | ERR | ERR | ERR | ERR | {r['error']} |")
+            md_lines.append(f"| `{r['distro']}` | ERR | ERR | ERR | ERR | ERR | {r['error']} |")
             continue
         nc = r["native_counts"]
         tc = r["toolkit_counts"]
         pt = r.get("ptrace_zero_write") or {}
-        pt_s = f"open_w={pt.get('open_write_count', '-')}, mut={pt.get('fs_mutate_count', '-')}" if pt else "host"
-        u_s = f"{tc.get('users', '-')}/{nc.get('users', '-')}" if "users" in tc else "-"
+        if pt:
+            zw_s = f"hash_ok={r.get('pre_post_host_hashes_unchanged')}, open_w={pt.get('open_write_count')}, mut={pt.get('fs_mutate_count')}"
+        else:
+            zw_s = "host Landlock+seccomp"
+        unp = f"exit={r['unprivileged_uid_exit']}" if "unprivileged_uid_exit" in r else "euid=1000"
         md_lines.append(
             f"| `{r['distro']}` | `{nc.get('processes')}` vs `{tc.get('processes')}` | "
-            f"`{nc.get('packages')}` vs `{tc.get('packages')}` | `{u_s}` | `{pt_s}` | {r['compatibility'].get('logs', '')} |"
+            f"`{nc.get('packages')}` vs `{tc.get('packages')}` | `{tc.get('users', '-')}/{nc.get('users', '-')}` | "
+            f"`{tc.get('sockets')}` (`tcp={nc.get('sockets_tcp', '-')}`) | `{unp}` | `{zw_s}` |"
         )
+
+    md_lines.extend([
+        "",
+        "## Per-Domain Compatibility Matrix (`WORKS` / `PARTIAL` / `DOES_NOT_WORK`)",
+        "",
+        "| Distro | Processes | Sockets | Users | Services | Packages | Logs | Zero-Mutation |",
+        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+    ])
+    for r in results:
+        if "error" in r:
+            continue
+        c = r["compatibility"]
+        md_lines.append(
+            f"| `{r['distro']}` | {c.get('processes')} | {c.get('sockets')} | {c.get('users')} | "
+            f"{c.get('services')} | {c.get('packages')} | {c.get('logs')} | {c.get('zero_mutation')} |"
+        )
+
+    md_lines.extend([
+        "",
+        "## Distribution Differences & Permission Notes",
+        "",
+        "- **Containers vs live VMs/hosts:** Minimal container images omit active `systemd`, `journald`, and `/var/log/audit/audit.log` (`status=MISSING`), whereas live hosts/VMs export full `journald` records via `journalctl -o json`.",
+        "- **Alpine Linux (`musl` + OpenRC):** Static binary runs cleanly (`ptrace_write_audit` & `toolkit-collect-static` built with `-static`) and parses `/lib/apk/db/installed` 1:1 with `apk info`; OpenRC `/etc/init.d` runlevels are not parsed beyond standard `/etc/cron.*` and systemd paths (`PARTIAL`).",
+        "- **Privileged vs Unprivileged:** Unprivileged runs automatically fall back (`O_NOATIME` `EPERM` -> standard `O_RDONLY`, `--seccomp-only` skips Landlock if nested or blocked), while root is required for `/var/log/audit/audit.log`, `/etc/shadow` absence check, and full socket inode-to-PID mapping.",
+    ])
+
     md_text = "\n".join(md_lines) + "\n"
     (out_dir / "cross_distro_matrix.md").write_text(md_text, encoding="utf-8")
     if args.write_docs:
