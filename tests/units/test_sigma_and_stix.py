@@ -134,6 +134,35 @@ class TestSigmaYamlAndAttackStix(unittest.TestCase):
         self.assertEqual(by_id["M3-SIGMA-ENV-STEALTH-001"]["severity"], "HIGH")
         self.assertEqual(len(findings), 2)
 
+    def test_network_connection_rule_ignores_plain_process_without_socket(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            td = Path(tmpdir)
+            (td / "rev_shell.yml").write_text(
+                "title: Linux Reverse Shell Indicator\n"
+                "id: net-rev-1\n"
+                "level: critical\n"
+                "logsource:\n"
+                "  product: linux\n"
+                "  category: network_connection\n"
+                "detection:\n"
+                "  selection:\n"
+                "    Image|endswith: '/bin/bash'\n"
+                "  filter:\n"
+                "    DestinationIp:\n"
+                "      - '127.0.0.1'\n"
+                "      - '0.0.0.0'\n"
+                "  condition: selection and not filter\n",
+                encoding="utf-8",
+            )
+            events = [
+                {"exe_path": "/usr/bin/bash", "pid": 123, "_artifact_path": "volatile/processes.jsonl"},
+                {"exe_path": "/usr/bin/bash", "pid": 124, "remote_addr": "198.51.100.55", "_artifact_path": "volatile/sockets.jsonl"},
+            ]
+            res = evaluate_community_rules(events, td)
+            self.assertEqual(res["matched_rules_count"], 1)
+            self.assertEqual(len(res["findings"]), 1)
+            self.assertEqual(res["findings"][0]["evidence"]["pid"], 124)
+
     def test_load_attack_stix_bundle(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             stix_path = Path(tmpdir) / "enterprise-attack.json"

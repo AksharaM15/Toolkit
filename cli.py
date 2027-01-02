@@ -719,7 +719,13 @@ def _cmd_sigma_test(args: argparse.Namespace) -> int:
                 p.setdefault("parent_cmdline", par.get("cmdline"))
         events.extend(procs)
         for s in snap.get("sockets") or []:
-            events.append({**s, "_artifact_path": "volatile/sockets.jsonl"})
+            sev = {**s, "_artifact_path": "volatile/sockets.jsonl"}
+            proc = p_map.get(s.get("pid"))
+            if proc:
+                sev.setdefault("exe_path", proc.get("exe_path") or proc.get("comm"))
+                sev.setdefault("comm", proc.get("comm"))
+                sev.setdefault("cmdline", proc.get("cmdline"))
+            events.append(sev)
         for pitem in (snap.get("persistence") or {}).get("items", []):
             events.append({**pitem, "_artifact_path": "persistence/persistence.json"})
         lf = snap.get("logs_and_files") or {}
@@ -728,7 +734,8 @@ def _cmd_sigma_test(args: argparse.Namespace) -> int:
         for ev in lf.get("auth_events", []):
             events.append({**ev, "_artifact_path": "logs/auth_events"})
         for t in rep.get("timeline", []):
-            events.append(t)
+            if t.get("source") not in ("persistence", "process", "socket"):
+                events.append(t)
     elif args.events:
         raw = Path(args.events).read_text(encoding="utf-8")
         events = [json.loads(ln) for ln in raw.splitlines() if ln.strip()]

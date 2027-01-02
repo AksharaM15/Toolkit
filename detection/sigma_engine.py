@@ -326,6 +326,21 @@ def load_rules(rule_dir: str | Path) -> list[dict[str, Any]]:
 
 def evaluate_event(event: dict[str, Any], rule: dict[str, Any]) -> dict[str, Any] | None:
     """Return a normalized finding when one event matches a rule."""
+    logsource = rule.get("logsource") or {}
+    if isinstance(logsource, dict) and str(logsource.get("category") or "").lower() == "network_connection":
+        art_path = str(event.get("_artifact_path") or "")
+        has_net_fields = any(
+            event.get(k) not in (None, "")
+            for k in (
+                "remote_addr", "dest_ip", "dst_ip", "DestinationIp",
+                "local_addr", "src_ip", "SourceIp",
+                "remote_port", "dest_port", "DestinationPort",
+                "local_port", "SourcePort",
+            )
+        )
+        # Skip plain process/persistence snapshots lacking any network fields when scanning a full case.
+        if art_path and art_path != "volatile/sockets.jsonl" and not has_net_fields:
+            return None
     detections = rule.get("detection") or {}
     condition = detections.get("condition")
     if not isinstance(condition, str):
