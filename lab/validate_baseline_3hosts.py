@@ -29,13 +29,13 @@ if str(REPO_ROOT) not in sys.path:
 from analysis.derive import derive_host_records  # noqa: E402
 from evidence import (  # noqa: E402
     append_custody_event_jsonl,
-    ensure_ed25519_keypair,
+    build_deterministic_tar,
+    build_manifest,
+    generate_ed25519_keypair,
     sign_custody_jsonl,
     sign_manifest,
-    write_deterministic_tar,
     write_manifest,
 )
-from store.sqlite_store import EvidenceStore  # noqa: E402
 
 CLI = [sys.executable, str(REPO_ROOT / "cli.py")]
 COLLECTOR_BIN = REPO_ROOT / "collector-c" / "bin" / "toolkit-collect-static"
@@ -55,24 +55,31 @@ def _seal_raw_tar(raw_tar: Path, case_dir: Path, priv_key: Path, pub_key: Path, 
     with tarfile.open(raw_tar, "r:*") as tf:
         tf.extractall(arts)
     derive_host_records(arts, time.time())
+    host_info_p = arts / "volatile" / "host_info.json"
+    host_info = json.loads(host_info_p.read_text(encoding="utf-8")) if host_info_p.is_file() else {"hostname": case_id}
     bundle_tar = case_dir / "bundle.tar"
-    write_deterministic_tar(arts, bundle_tar, arc_prefix="artifacts")
+    build_deterministic_tar(arts, bundle_tar)
     custody = case_dir / "custody.jsonl"
     append_custody_event_jsonl(
         custody,
         actor="toolkit-baseline-validator",
         event="BASELINE_COLLECTED",
-        target_host=case_id,
+        target_host=str(host_info.get("hostname") or case_id),
         details={"bundle_tar": str(bundle_tar)},
     )
-    manifest = write_manifest(
+    manifest = build_manifest(
         arts,
-        case_dir / "manifest.json",
         case_id=case_id,
-        bundle_tar=bundle_tar,
+        bundle_id=f"bnd-{case_id}",
+        host_info=host_info,
+        collector_info={"name": "toolkit-collect-static", "mode": "docker-container"},
+        provenance_info={"method": "live_container_stdout"},
     )
+    write_manifest(manifest, case_dir / "manifest.json")
     sign_manifest(manifest, priv_key, case_dir / "manifest.sig")
     sign_custody_jsonl(custody, priv_key, case_dir / "custody.sig")
+    (case_dir / "keys").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(pub_key, case_dir / "keys" / "ed25519_pub.pem")
     shutil.copy2(pub_key, case_dir / "public.pem")
 
 
@@ -106,7 +113,9 @@ def main() -> int:
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     keys_dir = out_dir / "keys"
-    priv_key, pub_key = ensure_ed25519_keypair(keys_dir)
+    priv_key = keys_dir / "ed25519_priv.pem"
+    pub_key = keys_dir / "ed25519_pub.pem"
+    generate_ed25519_keypair(priv_key, pub_key)
     db_path = out_dir / "history.db"
 
     recorded_cases: list[Path] = []
@@ -156,7 +165,7 @@ def main() -> int:
         # Clean run 1
         c1 = out_dir / "cases" / "ubuntu_run1_clean"
         _collect_container_step(u_name, "ubuntu-run1-clean", c1, priv_key, pub_key)
-        subprocess.run(CLI + ["baseline", "record", str(c1), "--db", str(db_path), "--public-key", str(pub_key)], check=True)
+        subprocess.run(CLI + ["baseline", "record", str(c1), "--db", str(db_path)], check=True)
         recorded_cases.append(c1)
 
         # Legitimate change run 2: ordinary benign background process (/bin/sleep)
@@ -164,7 +173,7 @@ def main() -> int:
         subprocess.run(["docker", "exec", "-d", u_name, "sh", "-c", "sleep 60"], check=True)
         c2 = out_dir / "cases" / "ubuntu_run2_normal_drift"
         _collect_container_step(u_name, "ubuntu-run2-normal-drift", c2, priv_key, pub_key)
-        subprocess.run(CLI + ["baseline", "record", str(c2), "--db", str(db_path), "--public-key", str(pub_key)], check=True)
+        subprocess.run(CLI + ["baseline", "record", str(c2), "--db", str(db_path)], check=True)
         recorded_cases.append(c2)
 
         # Suspicious change run 3: cron persistence + executable copy running out of /tmp
@@ -175,7 +184,7 @@ def main() -> int:
         ], check=True)
         c3 = out_dir / "cases" / "ubuntu_run3_suspicious"
         _collect_container_step(u_name, "ubuntu-run3-suspicious", c3, priv_key, pub_key)
-        subprocess.run(CLI + ["baseline", "record", str(c3), "--db", str(db_path), "--public-key", str(pub_key)], check=True)
+        subprocess.run(CLI + ["baseline", "record", str(c3), "--db", str(db_path)], check=True)
         recorded_cases.append(c3)
     finally:
         subprocess.run(["docker", "rm", "-f", u_name], capture_output=True, check=False)
@@ -191,14 +200,14 @@ def main() -> int:
         ], check=True, capture_output=True)
         dc1 = out_dir / "cases" / "debian_run1_clean"
         _collect_container_step(d_name, "debian-run1-clean", dc1, priv_key, pub_key)
-        subprocess.run(CLI + ["baseline", "record", str(dc1), "--db", str(db_path), "--public-key", str(pub_key)], check=True)
+        subprocess.run(CLI + ["baseline", "record", str(dc1), "--db", str(db_path)], check=True)
         recorded_cases.append(dc1)
 
         time.sleep(2)
         subprocess.run(["docker", "exec", "-d", d_name, "sh", "-c", "sleep 60"], check=True)
         dc2 = out_dir / "cases" / "debian_run2_normal_drift"
         _collect_container_step(d_name, "debian-run2-normal-drift", dc2, priv_key, pub_key)
-        subprocess.run(CLI + ["baseline", "record", str(dc2), "--db", str(db_path), "--public-key", str(pub_key)], check=True)
+        subprocess.run(CLI + ["baseline", "record", str(dc2), "--db", str(db_path)], check=True)
         recorded_cases.append(dc2)
     finally:
         subprocess.run(["docker", "rm", "-f", d_name], capture_output=True, check=False)
