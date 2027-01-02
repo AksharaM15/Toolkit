@@ -4,6 +4,6 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c 'STAMP=$(date -u +%%Y%%m%%dT%%H%%M%%SZ) && OUT="/var/lib/toolkit-baselines/cases/$STAMP" && mkdir -p /var/lib/toolkit-baselines/cases && toolkit collect --profile standard --case-id "hourly-$STAMP" --output "$OUT" --allow-same-dev --include-host-collectors && toolkit baseline record "$OUT" --db /var/lib/toolkit-baselines/history.db'
+ExecStart=/bin/sh -c 'STAMP=$(date -u +%%Y%%m%%dT%%H%%M%%SZ); HOST=$(hostname -s 2>/dev/null || echo unknown); OUT="/var/lib/toolkit-baselines/cases/$STAMP"; DB="/var/lib/toolkit-baselines/history.db"; mkdir -p /var/lib/toolkit-baselines/cases; if toolkit collect --profile standard --case-id "hourly-$STAMP" --output "$OUT" --allow-same-dev --include-host-collectors; then toolkit baseline record "$OUT" --db "$DB"; else RC=$?; toolkit baseline record-failure --db "$DB" --hostname "$HOST" --case-id "hourly-$STAMP" --exit-code "$RC" --error "scheduled collect failed (exit $RC)"; exit "$RC"; fi'
 StandardOutput=journal
 StandardError=journal

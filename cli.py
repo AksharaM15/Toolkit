@@ -969,6 +969,22 @@ def _cmd_baseline_record(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_baseline_record_failure(args: argparse.Namespace) -> int:
+    store = EvidenceStore(args.db)
+    try:
+        fid = store.record_collection_failure(
+            case_id=args.case_id,
+            hostname=args.hostname,
+            exit_code=args.exit_code,
+            error_message=args.error,
+            collector_mode=args.mode,
+        )
+    finally:
+        store.close()
+    print(json.dumps({"recorded_failure_id": fid, "hostname": args.hostname, "exit_code": args.exit_code}, indent=2))
+    return 0
+
+
 def _cmd_baseline_report(args: argparse.Namespace) -> int:
     store = EvidenceStore(args.db)
     try:
@@ -978,35 +994,62 @@ def _cmd_baseline_report(args: argparse.Namespace) -> int:
     if args.format == "json":
         print(json.dumps(trend, indent=2, sort_keys=True))
     else:
+        ts_chk = trend.get("timestamp_integrity_check") or {}
         lines = [
             "# Longitudinal Historical Baseline & Trend Report",
             "",
-            f"- Collections recorded: {trend['collections_count']}",
+            f"- Collections recorded: {trend['collections_count']} across {trend.get('distinct_hosts_count', 1)} host(s)",
             f"- Reboots detected (`boot_id` shifts): {trend.get('reboots_detected', 0)}",
             f"- Missed scheduled intervals: {trend.get('missed_collections_total', 0)}",
+            f"- Collection failures logged: {trend.get('failures_count', 0)}",
+            f"- Timestamp monotonicity check: {'PASS (strictly chronological, non-backdated)' if ts_chk.get('all_monotonic_non_backdated') else 'ANOMALY DETECTED'}",
             f"- Pre-existing compromise in initial baseline: {trend['pre_existing_compromise_in_baseline']}",
+            "",
+            "## Per-Host Summary & Resource Usage",
+            "",
+            "| Hostname | Runs | Span (hrs) | Reboots | Missed | Failures | Avg Elapsed ms | Max RSS KB | Avg Bundle B |",
+            "|---|---|---|---|---|---|---|---|---|",
+        ]
+        for hname, hmeta in sorted((trend.get("hosts_summary") or {}).items()):
+            lines.append(
+                f"| `{hname}` | {hmeta['collections']} | {hmeta['span_hours']} | "
+                f"{hmeta['reboots_detected']} | {hmeta['missed_intervals']} | {hmeta['failures_count']} | "
+                f"{hmeta['avg_elapsed_ms']} | {hmeta['max_rss_kb']} | {hmeta['avg_bundle_bytes']} |"
+            )
+        lines.extend([
             "",
             "## Collection Runs",
             "",
-            "| Run | Case ID | Collected (UTC) | Verdict | Risk Score | Procs | Sockets | Persistence | Findings | RSS KB | Elapsed ms |",
-            "|---|---|---|---|---|---|---|---|---|---|---|",
-        ]
+            "| Run | Host | Case ID | Collected (UTC) | Verdict | Risk Score | Procs | Sockets | Persistence | Findings | RSS KB | Elapsed ms |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|",
+        ])
         for r in trend["runs"]:
             res = r.get("resources") or {}
             lines.append(
-                f"| #{r['run_index']} | `{r['case_id']}` | `{r['collected_at_utc']}` | "
+                f"| #{r['run_index']} | `{r['hostname']}` | `{r['case_id']}` | `{r['collected_at_utc']}` | "
                 f"{r['overall_verdict']} | {r['overall_risk_score']}/100 | {r['processes_count']} | "
                 f"{r['sockets_count']} | {r['persistence_count']} | {r['findings_count']} | "
                 f"{res.get('rss_kb', 0)} | {res.get('elapsed_ms', 0)} |"
             )
+        if trend.get("collection_failures"):
+            lines.extend(["", "## Recorded Collection Failures", ""])
+            for fl in trend["collection_failures"]:
+                lines.append(f"- `[{fl['occurred_at_utc']}]` host=`{fl['hostname']}` case=`{fl['case_id']}` exit={fl['exit_code']}: `{fl['error_message']}`")
         if trend["pre_existing_compromise_in_baseline"]:
             lines.extend(["", "## Pre-Existing Baseline Alerts (Present in Run #1)", ""])
             for f in trend["pre_existing_baseline_findings"]:
                 lines.append(f"- **[{f['severity']}] {f['id']}** on `{f['target']}`")
+        lines.extend([
+            "",
+            "## Normal vs Suspicious Change Classification Methodology",
+            "",
+        ])
+        for cls, desc in (trend.get("drift_methodology") or {}).items():
+            lines.append(f"- **`{cls}`:** {desc}")
         lines.extend(["", "## Sequential Drift Across Collections", ""])
         for tr in trend["transitions"]:
             lines.append(
-                f"### `{tr['from_case']}` -> `{tr['to_case']}` "
+                f"### [{tr.get('hostname', 'host')}] `{tr['from_case']}` -> `{tr['to_case']}` "
                 f"[{tr.get('classification', 'UNKNOWN')}] (Risk Delta: `{tr['risk_score_delta']:+d}`, "
                 f"Reboot: `{tr.get('reboot_detected', False)}`, Missed Intervals: `{tr.get('missed_intervals', 0)}`)"
             )
@@ -1350,6 +1393,14 @@ def build_parser() -> argparse.ArgumentParser:
     bl_rep.add_argument("--format", default="markdown", choices=["markdown", "text", "json"])
     bl_rep.add_argument("--output")
     bl_rep.set_defaults(func=_cmd_baseline_report)
+    bl_fail = bl_sub.add_parser("record-failure")
+    bl_fail.add_argument("--db", required=True, help="Longitudinal SQLite database path")
+    bl_fail.add_argument("--hostname", required=True)
+    bl_fail.add_argument("--case-id", required=True)
+    bl_fail.add_argument("--exit-code", type=int, required=True)
+    bl_fail.add_argument("--error", required=True)
+    bl_fail.add_argument("--mode", default="scheduled")
+    bl_fail.set_defaults(func=_cmd_baseline_record_failure)
 
     rp = sub.add_parser("replay")
     rp.add_argument("case")

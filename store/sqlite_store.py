@@ -97,6 +97,16 @@ class EvidenceStore:
                     snapshot_json TEXT NOT NULL,
                     findings_summary_json TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS collection_failures (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    case_id TEXT NOT NULL,
+                    hostname TEXT NOT NULL,
+                    occurred_at_utc TEXT NOT NULL,
+                    exit_code INTEGER NOT NULL,
+                    error_message TEXT NOT NULL,
+                    collector_mode TEXT NOT NULL DEFAULT 'scheduled'
+                );
                 """
             )
             existing_cols = {r[1] for r in self.conn.execute("PRAGMA table_info(baseline_collections)").fetchall()}
@@ -347,6 +357,39 @@ class EvidenceStore:
             )
             return int(cur.lastrowid or 0)
 
+    def record_collection_failure(
+        self,
+        case_id: str,
+        hostname: str,
+        exit_code: int,
+        error_message: str,
+        occurred_at_utc: str | None = None,
+        collector_mode: str = "scheduled",
+    ) -> int:
+        """Record an unsuccessful or aborted collection run for operational reliability reporting."""
+        ts = str(occurred_at_utc or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        with self.conn:
+            cur = self.conn.execute(
+                """
+                INSERT INTO collection_failures (
+                    case_id, hostname, occurred_at_utc, exit_code, error_message, collector_mode
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (case_id, hostname, ts, int(exit_code), str(error_message), str(collector_mode)),
+            )
+            return int(cur.lastrowid or 0)
+
+    def list_collection_failures(self, hostname: str | None = None) -> list[dict[str, Any]]:
+        """Return recorded collection failures, optionally filtered by hostname."""
+        if hostname:
+            cur = self.conn.execute(
+                "SELECT * FROM collection_failures WHERE hostname = ? ORDER BY id ASC",
+                (hostname,),
+            )
+        else:
+            cur = self.conn.execute("SELECT * FROM collection_failures ORDER BY id ASC")
+        return [dict(r) for r in cur.fetchall()]
+
     def generate_baseline_trend_report(
         self,
         hostname: str | None = None,
@@ -363,6 +406,7 @@ class EvidenceStore:
         else:
             cur = self.conn.execute("SELECT * FROM baseline_collections ORDER BY id ASC")
         rows = [dict(r) for r in cur.fetchall()]
+        failures = self.list_collection_failures(hostname=hostname)
         runs: list[dict[str, Any]] = []
         transitions: list[dict[str, Any]] = []
         reboots_detected = 0
@@ -391,61 +435,108 @@ class EvidenceStore:
                 "findings": f_list,
             })
 
-        for i in range(1, len(rows)):
-            prev_snap = json.loads(rows[i - 1]["snapshot_json"])
-            curr_snap = json.loads(rows[i]["snapshot_json"])
-            delta = diff_snapshots(prev_snap, curr_snap)
-            prev_keys = {(f["id"], f["target"]) for f in runs[i - 1]["findings"]}
-            curr_keys = {(f["id"], f["target"]) for f in runs[i]["findings"]}
-            new_f = [{"id": k[0], "target": k[1]} for k in sorted(curr_keys - prev_keys)]
-            res_f = [{"id": k[0], "target": k[1]} for k in sorted(prev_keys - curr_keys)]
+        # Group by hostname so multi-system databases only diff consecutive runs of the same host.
+        host_groups: dict[str, list[tuple[dict[str, Any], dict[str, Any]]]] = {}
+        for row, run in zip(rows, runs):
+            host_groups.setdefault(run["hostname"], []).append((row, run))
 
-            prev_boot = runs[i - 1]["boot_id"]
-            curr_boot = runs[i]["boot_id"]
-            rebooted = bool(prev_boot and curr_boot and prev_boot != curr_boot)
-            if rebooted:
-                reboots_detected += 1
+        timestamp_anomalies: list[dict[str, Any]] = []
+        hosts_summary: dict[str, dict[str, Any]] = {}
 
-            ep_prev = _iso_epoch(runs[i - 1]["collected_at_utc"])
-            ep_curr = _iso_epoch(runs[i]["collected_at_utc"])
-            gap_s = int(ep_curr - ep_prev) if (ep_prev is not None and ep_curr is not None) else None
-            missed = 0
-            if gap_s is not None and expected_interval_seconds > 0 and gap_s > int(expected_interval_seconds * 1.5):
-                missed = max(1, round(gap_s / expected_interval_seconds) - 1)
-                missed_collections_total += missed
+        for hname, pairs in host_groups.items():
+            h_reboots = 0
+            h_missed = 0
+            h_transitions = 0
+            epochs: list[float] = []
+            for idx_h, (row_h, run_h) in enumerate(pairs):
+                ep = _iso_epoch(run_h["collected_at_utc"])
+                if ep is None:
+                    timestamp_anomalies.append({"hostname": hname, "case_id": run_h["case_id"], "reason": "unparseable_timestamp"})
+                else:
+                    if epochs and ep < epochs[-1]:
+                        timestamp_anomalies.append({"hostname": hname, "case_id": run_h["case_id"], "reason": "non_monotonic_backdated_timestamp"})
+                    epochs.append(ep)
 
-            susp_procs = [p for p in delta["process_changes"] if p.get("suspicious")]
-            sm = delta["summary"]
-            if new_f or sm["persistence_changes"] > 0 or sm["users_changes"] > 0 or sm["crossview_changes"] > 0 or susp_procs:
-                classification = "SUSPICIOUS_DRIFT"
-                rationale = (
-                    "Escalated: detected new findings, persistence/service/user additions, cross-view discrepancy, "
-                    "or suspicious (/tmp, deleted, stealth) executable change."
-                )
-            elif any(sm.values()):
-                classification = "NORMAL_OPERATIONAL_DRIFT"
-                rationale = (
-                    "Benign churn: standard process/ephemeral socket/metadata shifts without persistence hooks, "
-                    "new privileged users, cross-view tampering, or untrusted binaries."
-                )
-            else:
-                classification = "UNCHANGED"
-                rationale = "No host state differences observed across compared domains."
+                if idx_h == 0:
+                    continue
+                prev_row, prev_run = pairs[idx_h - 1]
+                prev_snap = json.loads(prev_row["snapshot_json"])
+                curr_snap = json.loads(row_h["snapshot_json"])
+                delta = diff_snapshots(prev_snap, curr_snap)
+                prev_keys = {(f["id"], f["target"]) for f in prev_run["findings"]}
+                curr_keys = {(f["id"], f["target"]) for f in run_h["findings"]}
+                new_f = [{"id": k[0], "target": k[1]} for k in sorted(curr_keys - prev_keys)]
+                res_f = [{"id": k[0], "target": k[1]} for k in sorted(prev_keys - curr_keys)]
 
-            transitions.append({
-                "from_case": runs[i - 1]["case_id"],
-                "to_case": runs[i]["case_id"],
-                "risk_score_delta": runs[i]["overall_risk_score"] - runs[i - 1]["overall_risk_score"],
-                "reboot_detected": rebooted,
-                "gap_seconds": gap_s,
-                "missed_intervals": missed,
-                "classification": classification,
-                "triage_rationale": rationale,
-                "diff_summary": delta["summary"],
-                "diff_details": delta,
-                "new_findings": new_f,
-                "resolved_findings": res_f,
-            })
+                prev_boot = prev_run["boot_id"]
+                curr_boot = run_h["boot_id"]
+                rebooted = bool(prev_boot and curr_boot and prev_boot != curr_boot)
+                if rebooted:
+                    reboots_detected += 1
+                    h_reboots += 1
+
+                ep_prev = _iso_epoch(prev_run["collected_at_utc"])
+                ep_curr = _iso_epoch(run_h["collected_at_utc"])
+                gap_s = int(ep_curr - ep_prev) if (ep_prev is not None and ep_curr is not None) else None
+                missed = 0
+                if gap_s is not None and expected_interval_seconds > 0 and gap_s > int(expected_interval_seconds * 1.5):
+                    missed = max(1, round(gap_s / expected_interval_seconds) - 1)
+                    missed_collections_total += missed
+                    h_missed += missed
+
+                susp_procs = [p for p in delta["process_changes"] if p.get("suspicious")]
+                sm = delta["summary"]
+                if new_f or sm["persistence_changes"] > 0 or sm["users_changes"] > 0 or sm["crossview_changes"] > 0 or susp_procs:
+                    classification = "SUSPICIOUS_DRIFT"
+                    rationale = (
+                        "Escalated: detected new findings, persistence/service/user additions, cross-view discrepancy, "
+                        "or suspicious (/tmp, deleted, stealth) executable change."
+                    )
+                elif any(sm.values()):
+                    classification = "NORMAL_OPERATIONAL_DRIFT"
+                    rationale = (
+                        "Benign churn: standard process/ephemeral socket/metadata shifts without persistence hooks, "
+                        "new privileged users, cross-view tampering, or untrusted binaries."
+                    )
+                else:
+                    classification = "UNCHANGED"
+                    rationale = "No host state differences observed across compared domains."
+
+                h_transitions += 1
+                transitions.append({
+                    "hostname": hname,
+                    "from_case": prev_run["case_id"],
+                    "to_case": run_h["case_id"],
+                    "risk_score_delta": run_h["overall_risk_score"] - prev_run["overall_risk_score"],
+                    "reboot_detected": rebooted,
+                    "gap_seconds": gap_s,
+                    "missed_intervals": missed,
+                    "classification": classification,
+                    "triage_rationale": rationale,
+                    "diff_summary": delta["summary"],
+                    "diff_details": delta,
+                    "new_findings": new_f,
+                    "resolved_findings": res_f,
+                })
+
+            el_list = [p[1]["resources"]["elapsed_ms"] for p in pairs]
+            rss_list = [p[1]["resources"]["rss_kb"] for p in pairs]
+            bytes_list = [p[1]["resources"]["bundle_bytes"] for p in pairs]
+            span_hours = round((epochs[-1] - epochs[0]) / 3600.0, 2) if len(epochs) >= 2 else 0.0
+            h_failures = sum(1 for fl in failures if fl.get("hostname") == hname)
+            hosts_summary[hname] = {
+                "collections": len(pairs),
+                "transitions": h_transitions,
+                "first_collected_utc": pairs[0][1]["collected_at_utc"],
+                "last_collected_utc": pairs[-1][1]["collected_at_utc"],
+                "span_hours": span_hours,
+                "reboots_detected": h_reboots,
+                "missed_intervals": h_missed,
+                "failures_count": h_failures,
+                "avg_elapsed_ms": round(sum(el_list) / len(el_list), 1) if el_list else 0.0,
+                "max_rss_kb": max(rss_list) if rss_list else 0,
+                "avg_bundle_bytes": round(sum(bytes_list) / len(bytes_list), 1) if bytes_list else 0.0,
+            }
 
         pre_existing_suspicious = False
         pre_existing_items: list[dict[str, Any]] = []
@@ -457,8 +548,21 @@ class EvidenceStore:
 
         return {
             "collections_count": len(runs),
+            "distinct_hosts_count": len(hosts_summary),
             "reboots_detected": reboots_detected,
             "missed_collections_total": missed_collections_total,
+            "failures_count": len(failures),
+            "collection_failures": failures,
+            "timestamp_integrity_check": {
+                "all_monotonic_non_backdated": len(timestamp_anomalies) == 0,
+                "anomalies": timestamp_anomalies,
+            },
+            "drift_methodology": {
+                "UNCHANGED": "No host state differences across processes, sockets, persistence, users, packages, or stealth artifacts.",
+                "NORMAL_OPERATIONAL_DRIFT": "Routine PID churn, ephemeral client sockets, or package/log shifts with zero persistence, user/UID, cross-view, or untrusted executable additions.",
+                "SUSPICIOUS_DRIFT": "Triggered by new Sigma/YARA/chain findings, persistence/systemd/cron additions, user account changes, cross-view mismatches, or /tmp/deleted binaries.",
+            },
+            "hosts_summary": hosts_summary,
             "pre_existing_compromise_in_baseline": pre_existing_suspicious,
             "pre_existing_baseline_findings": pre_existing_items,
             "runs": runs,

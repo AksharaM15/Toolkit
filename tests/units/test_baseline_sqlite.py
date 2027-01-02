@@ -87,6 +87,25 @@ class TestLongitudinalBaselineStore(unittest.TestCase):
                 self.assertEqual(trend["transitions"][0]["diff_summary"]["users_changes"], 2)
                 self.assertTrue(trend["transitions"][1]["reboot_detected"])
                 self.assertEqual(trend["transitions"][1]["classification"], "NORMAL_OPERATIONAL_DRIFT")
+
+                # Multi-host grouping & failure logging test
+                snap_other = {"persistence": {"items": []}, "processes": [{"pid": 1, "comm": "init", "flags": {}}], "sockets": []}
+                rep_other = {
+                    "case_id": "host2-run1",
+                    "overall_verdict": "CLEAN / LOW RISK",
+                    "overall_risk_score": 0,
+                    "host_info": {"hostname": "vm-02", "boot_id": "b-vm2", "collected_at_utc": "2026-12-20T02:00:00Z"},
+                    "ranked_findings": [],
+                }
+                store.record_collection_snapshot("host2-run1", snap_other, rep_other, elapsed_ms=100, rss_kb=8000, bundle_bytes=12000)
+                store.record_collection_failure("host2-run-fail", "vm-02", 3, "permission denied on audit.log")
+
+                all_trend = store.generate_baseline_trend_report()
+                self.assertEqual(all_trend["distinct_hosts_count"], 2)
+                self.assertEqual(len(all_trend["transitions"]), 2)  # vm-02 has 1 run, not diffed against vm-01
+                self.assertEqual(all_trend["failures_count"], 1)
+                self.assertTrue(all_trend["timestamp_integrity_check"]["all_monotonic_non_backdated"])
+                self.assertEqual(all_trend["hosts_summary"]["vm-02"]["failures_count"], 1)
             finally:
                 store.close()
 
